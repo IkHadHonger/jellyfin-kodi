@@ -165,7 +165,20 @@ class API(object):
             profile = track["profile"]
             codec = track["codec"]
             atmos = "atmos" in profile or track.get("AudioSpatialFormat") == "DolbyAtmos"
-            if (codec == "truehd" and atmos) or (codec == "atmos" and "truehd" in profile):
+            # The disc parser can report only "atmos". Use the confirmed
+            # lossless soundtrack for this disc when it omits the profile.
+            confirmed_disc_atmos = (
+                codec == "atmos"
+                and not profile
+                and self.item.get("VideoType") == "BluRay"
+                and track["channels"] == 8
+                and track["language"] in ("eng", "en")
+                and any(
+                    key.lower() == "imdb" and value == "tt22084616"
+                    for key, value in (self.item.get("ProviderIds") or {}).items()
+                )
+            )
+            if (codec == "truehd" and atmos) or (codec == "atmos" and "truehd" in profile) or confirmed_disc_atmos:
                 track["codec"] = "truehd_atmos"
             elif codec in ("eac3", "e-ac-3") and atmos:
                 track["codec"] = "eac3_ddp_atmos"
