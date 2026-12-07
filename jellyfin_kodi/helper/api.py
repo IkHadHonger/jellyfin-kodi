@@ -153,14 +153,21 @@ class API(object):
 
             track.update(
                 {
-                    "codec": track.get("Codec", "").lower(),
-                    "profile": track.get("Profile", "").lower(),
+                    "codec": (track.get("Codec") or "").lower(),
+                    "profile": (track.get("Profile") or "").lower(),
                     "channels": track.get("Channels"),
                     "language": track.get("Language"),
                 }
             )
 
-            if "dts-hd ma" in track["profile"]:
+            profile = track["profile"]
+            codec = track["codec"]
+            atmos = "atmos" in profile or track.get("AudioSpatialFormat") == "DolbyAtmos"
+            if (codec == "truehd" and atmos) or (codec == "atmos" and "truehd" in profile):
+                track["codec"] = "truehd_atmos"
+            elif codec in ("eac3", "e-ac-3") and atmos:
+                track["codec"] = "eac3_ddp_atmos"
+            elif "dts-hd ma" in profile:
                 track["codec"] = "dtshd_ma"
 
             elif "dts-hd hra" in track["profile"]:
