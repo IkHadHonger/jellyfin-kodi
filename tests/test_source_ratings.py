@@ -63,6 +63,18 @@ class FakeVFS:
 
 
 class TestSourceRatings(unittest.TestCase):
+    def test_bluray_folder_reads_identity_checked_movie_nfo(self):
+        path = "smb://nas/Movies-II/Brand New Day"
+        imdb = b'<movie><uniqueid type="imdb">tt22084616</uniqueid><ratings><rating name="imdb"><value>7.8</value><votes>408432</votes></rating></ratings></movie>'
+        critics = b'<movie><uniqueid type="imdb">tt22084616</uniqueid><ratings><rating name="tomatometerallcritics" max="100"><value>90</value></rating></ratings></movie>'
+        vfs = FakeVFS({path + "/movie.nfo": imdb, path + "/BDMV/index.nfo": critics})
+        item = {"VideoType": "BluRay", "ProviderIds": {"Imdb": "tt22084616"}}
+        self.assertEqual(ratings.collect_source_ratings(item, path, "movie", True, vfs), {
+            "imdb": (7.8, 408432), "tomatometerallcritics": (9.0, 0)
+        })
+        item["ProviderIds"]["Imdb"] = "tt0000001"
+        self.assertEqual(ratings.collect_source_ratings(item, path, "movie", True, vfs), {})
+
     def test_user_nfo_keeps_source_and_scale(self):
         self.assertEqual(ratings.parse_nfo(SAMPLE, "movie"), {
             "imdb": (6.5, 38562), "tomatometerallcritics": (8.6, 325)

@@ -76,7 +76,7 @@ def parse_nfo(data, media_type, provider_ids=None, require_identity=False):
     return result
 
 
-def nfo_candidates(path, media_type, direct_path):
+def nfo_candidates(path, media_type, direct_path, *, bluray=False):
     """(Path, require identity) pairs; never treat a server-local path as client-local."""
     if not isinstance(path, str) or not path:
         return []
@@ -96,6 +96,13 @@ def nfo_candidates(path, media_type, direct_path):
     if media_type not in ("movie", "episode"):
         return []
     directory, filename = pathmod.split(path)
+    if media_type == "movie" and bluray and filename.lower() != "index.bdmv":
+        if filename.upper() == "BDMV":
+            path = directory
+        return [
+            (pathmod.join(path, "BDMV", "index.nfo"), True),
+            (pathmod.join(path, "movie.nfo"), True),
+        ]
     stem, ext = pathmod.splitext(filename)
     if not ext or ext.lower() in (".nfo", ".strm"):
         return []
@@ -115,11 +122,14 @@ def collect_source_ratings(item, path, media_type, direct_path, vfs=None):
     critic = scaled_rating(item.get("CriticRating"), 100)
     if critic is not None and media_type in ("movie", "tvshow"):
         result["tomatometerallcritics"] = (critic, 0)
-    candidates = nfo_candidates(path, media_type, direct_path)
+    candidates = nfo_candidates(
+        path, media_type, direct_path, bluray=item.get("VideoType") == "BluRay"
+    )
     if not candidates:
         return result
     if vfs is None:
         import xbmcvfs as vfs
+    source_ratings = {}
     for candidate, require_identity in candidates:
         try:
             if not vfs.exists(candidate):
@@ -136,9 +146,9 @@ def collect_source_ratings(item, path, media_type, direct_path, vfs=None):
             # Optional metadata must not stop a library sync; do not log paths
             # because SMB URLs may contain credentials.
             continue
-        if ratings:
-            result.update(ratings)
-            break
+        for source, rating in ratings.items():
+            source_ratings.setdefault(source, rating)
+    result.update(source_ratings)
     return result
 
 
