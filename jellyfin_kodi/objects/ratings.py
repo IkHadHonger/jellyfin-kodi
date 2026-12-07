@@ -27,22 +27,21 @@ def scaled_rating(value, maximum):
         return None
 
 
-def parse_nfo(data, media_type, provider_ids=None, require_identity=False):
-    """Return only verified target rating names, scaled to Kodi's 0-10 range."""
+def verified_nfo(data, media_type, provider_ids=None, require_identity=False):
     if isinstance(data, str):
         data = data.encode("utf-8")
     if not data or len(data) > MAX_NFO_BYTES:
-        return {}
+        return None
     # Reject entity declarations, including UTF-16/32 encodings, before parsing.
     declaration_check = data.replace(b"\x00", b"").upper()
     if b"<!DOCTYPE" in declaration_check or b"<!ENTITY" in declaration_check:
-        return {}
+        return None
     try:
         root = ElementTree.fromstring(data)
     except (ElementTree.ParseError, ValueError):
-        return {}
+        return None
     if root.tag != {"movie": "movie", "tvshow": "tvshow", "episode": "episodedetails"}.get(media_type):
-        return {}
+        return None
     expected = {str(k).lower(): str(v).strip() for k, v in (provider_ids or {}).items() if v}
     actual = {node.get("type", "").lower(): (node.text or "").strip() for node in root.findall("uniqueid")}
     legacy_id = root.findtext("id", "").strip()
@@ -50,10 +49,22 @@ def parse_nfo(data, media_type, provider_ids=None, require_identity=False):
         actual.setdefault("imdb", legacy_id)
     shared = set(expected) & set(actual)
     if any(expected[key] != actual[key] for key in shared):
-        return {}
+        return None
     # movie.nfo can belong to another movie in a shared directory.
     if require_identity and not shared:
+        return None
+    return root
+
+
+def parse_nfo(data, media_type, provider_ids=None, require_identity=False):
+    """Return only verified target rating names, scaled to Kodi's 0-10 range."""
+    root = verified_nfo(data, media_type, provider_ids, require_identity)
+    if root is None:
         return {}
+    return ratings_from_root(root)
+
+
+def ratings_from_root(root):
     result = {}
     duplicates = set()
     for node in root.findall("./ratings/rating"):
@@ -116,20 +127,11 @@ def nfo_candidates(path, media_type, direct_path, *, bluray=False):
     return candidates
 
 
-def collect_source_ratings(item, path, media_type, direct_path, vfs=None):
-    """Read bounded adjacent NFOs, preserving sync when files are unavailable."""
-    result = {}
-    critic = scaled_rating(item.get("CriticRating"), 100)
-    if critic is not None and media_type in ("movie", "tvshow"):
-        result["tomatometerallcritics"] = (critic, 0)
-    candidates = nfo_candidates(
-        path, media_type, direct_path, bluray=item.get("VideoType") == "BluRay"
-    )
+def read_adjacent_nfos(item, media_type, candidates, vfs=None):
     if not candidates:
-        return result
+        return
     if vfs is None:
         import xbmcvfs as vfs
-    source_ratings = {}
     for candidate, require_identity in candidates:
         try:
             if not vfs.exists(candidate):
@@ -141,12 +143,43 @@ def collect_source_ratings(item, path, media_type, direct_path, vfs=None):
                 data = bytes(handle.readBytes(MAX_NFO_BYTES + 1))
             finally:
                 handle.close()
-            ratings = parse_nfo(data, media_type, item.get("ProviderIds"), require_identity)
+            root = verified_nfo(data, media_type, item.get("ProviderIds"), require_identity)
         except Exception:
-            # Optional metadata must not stop a library sync; do not log paths
-            # because SMB URLs may contain credentials.
+            # Optional metadata must not interrupt synchronization.
             continue
-        for source, rating in ratings.items():
+        if root is not None:
+            yield root
+
+
+def collect_bluray_atmos(item, path, direct_path):
+    if item.get("VideoType") != "BluRay":
+        return {}
+    formats = {}
+    candidates = nfo_candidates(path, "movie", direct_path, bluray=True)
+    for root in read_adjacent_nfos(item, "movie", candidates):
+        for audio in root.findall("./fileinfo/streamdetails/audio"):
+            codec = audio.findtext("codec", "").strip().lower()
+            if codec not in ("truehd_atmos", "eac3_ddp_atmos"):
+                continue
+            language = audio.findtext("language", "").strip().lower()
+            channels = audio.findtext("channels", "").strip()
+            if language and channels.isdigit():
+                formats.setdefault((language, int(channels)), set()).add(codec)
+    return {key: next(iter(codecs)) for key, codecs in formats.items() if len(codecs) == 1}
+
+
+def collect_source_ratings(item, path, media_type, direct_path, vfs=None):
+    """Read bounded adjacent NFOs, preserving sync when files are unavailable."""
+    result = {}
+    critic = scaled_rating(item.get("CriticRating"), 100)
+    if critic is not None and media_type in ("movie", "tvshow"):
+        result["tomatometerallcritics"] = (critic, 0)
+    candidates = nfo_candidates(
+        path, media_type, direct_path, bluray=item.get("VideoType") == "BluRay"
+    )
+    source_ratings = {}
+    for root in read_adjacent_nfos(item, media_type, candidates, vfs):
+        for source, rating in ratings_from_root(root).items():
             source_ratings.setdefault(source, rating)
     result.update(source_ratings)
     return result
