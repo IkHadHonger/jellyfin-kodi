@@ -21,7 +21,7 @@ from ..helper.utils import find_library
 from ..helper.exceptions import PathValidationException
 
 from .obj import Objects
-from .ratings import collect_bluray_atmos, collect_source_ratings, sync_source_ratings
+from .ratings import collect_bluray_audio, collect_source_ratings, sync_source_ratings
 from .kodi import Movies as KodiDb, queries as QU
 
 ##################################################################################################
@@ -113,12 +113,15 @@ class Movies(KodiDb):
         obj["Artwork"] = API.get_all_artwork(self.objects.map(item, "Artwork"))
         obj["Video"] = API.video_streams(obj["Video"] or [], obj["Container"])
         audio = obj["Audio"] or []
-        disc_atmos = (
-            collect_bluray_atmos(item, obj["Path"], self.direct_path)
-            if any((track.get("Codec") or "").lower() == "atmos" and not track.get("Profile") for track in audio)
+        disc_audio = (
+            collect_bluray_audio(item, obj["Path"], self.direct_path)
+            if any(
+                (track.get("Codec") or "").lower() in ("atmos", "dts")
+                for track in audio
+            )
             else None
         )
-        obj["Audio"] = API.audio_streams(audio, disc_atmos)
+        obj["Audio"] = API.audio_streams(audio, disc_audio)
         obj["Streams"] = API.media_streams(obj["Video"], obj["Audio"], obj["Subtitles"])
         if obj["Premiere"] is not None:
             obj["Premiere"] = str(obj["Premiere"]).split("T")[0]

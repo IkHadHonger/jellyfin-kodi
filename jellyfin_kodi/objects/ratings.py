@@ -151,7 +151,7 @@ def read_adjacent_nfos(item, media_type, candidates, vfs=None):
             yield root
 
 
-def collect_bluray_atmos(item, path, direct_path):
+def collect_bluray_audio(item, path, direct_path):
     if item.get("VideoType") != "BluRay":
         return {}
     formats = {}
@@ -159,12 +159,16 @@ def collect_bluray_atmos(item, path, direct_path):
     for root in read_adjacent_nfos(item, "movie", candidates):
         for audio in root.findall("./fileinfo/streamdetails/audio"):
             codec = audio.findtext("codec", "").strip().lower()
-            if codec not in ("truehd_atmos", "eac3_ddp_atmos"):
+            if codec in ("truehd_atmos", "eac3_ddp_atmos"):
+                family = "atmos"
+            elif codec in ("dts", "dtshd_ma", "dtshd_hra", "dtshd_ma_x", "dtshd_ma_x_imax"):
+                family = "dts"
+            else:
                 continue
             language = audio.findtext("language", "").strip().lower()
             channels = audio.findtext("channels", "").strip()
             if language and channels.isdigit():
-                formats.setdefault((language, int(channels)), set()).add(codec)
+                formats.setdefault((family, language, int(channels)), set()).add(codec)
     return {key: next(iter(codecs)) for key, codecs in formats.items() if len(codecs) == 1}
 
 
