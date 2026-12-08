@@ -149,7 +149,7 @@ class API(object):
 
         return tracks
 
-    def audio_streams(self, tracks, disc_atmos=None):
+    def audio_streams(self, tracks, disc_audio=None):
 
         for track in tracks:
 
@@ -169,9 +169,9 @@ class API(object):
                 track["codec"] = "truehd_atmos"
             elif codec == "atmos" and any(name in profile for name in ("eac3", "e-ac-3", "dolby digital plus")):
                 track["codec"] = "eac3_ddp_atmos"
-            elif codec == "atmos" and not profile and disc_atmos:
-                key = ((track["language"] or "").lower(), track["channels"])
-                track["codec"] = disc_atmos.get(key, codec)
+            elif codec == "atmos" and not profile and disc_audio:
+                key = (codec, (track["language"] or "").lower(), track["channels"])
+                track["codec"] = disc_audio.get(key, codec)
             elif codec in ("eac3", "e-ac-3") and atmos:
                 track["codec"] = "eac3_ddp_atmos"
             elif "dts-hd ma" in profile:
@@ -179,6 +179,9 @@ class API(object):
 
             elif "dts-hd hra" in track["profile"]:
                 track["codec"] = "dtshd_hra"
+            elif codec == "dts" and profile in ("", "dts") and disc_audio:
+                key = (codec, (track["language"] or "").lower(), track["channels"])
+                track["codec"] = disc_audio.get(key, codec)
 
         return tracks
 
