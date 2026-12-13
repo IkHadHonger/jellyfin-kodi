@@ -132,7 +132,7 @@ def recover_primary_reference(video, jf, jellyfin_id, reference):
     row = video.fetchone()
     if not row:
         return reference
-    jf.execute("""SELECT COUNT(*) FROM jellyfin
+    jf.execute("""SELECT COUNT(*) AS mapping_count FROM jellyfin
                   WHERE jellyfin_id=? AND kodi_id=? AND media_type='movie'""",
                (jellyfin_id, movie_id))
     if jf.fetchone() != (1,):
@@ -148,7 +148,7 @@ def grouped_reference(jf, reference):
     """True only when ParentId points at a synchronized movie, not a server folder."""
     if not reference or not reference[7]:
         return False
-    jf.execute("SELECT 1 FROM jellyfin WHERE jellyfin_id=? AND media_type='movie'", (reference[7],))
+    jf.execute("SELECT 1 AS is_movie FROM jellyfin WHERE jellyfin_id=? AND media_type='movie'", (reference[7],))
     return jf.fetchone() is not None
 
 def _has_table(cursor, name):

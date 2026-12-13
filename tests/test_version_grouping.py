@@ -11,6 +11,11 @@ def movie(id, ids, year=2020, **kwargs):
     return dict(Type="Movie", Id=id, Path="/movies/" + id, ProviderIds=ids, ProductionYear=year, **kwargs)
 
 
+def named_row(cursor, row):
+    from collections import namedtuple
+    return namedtuple("Row", [col[0] for col in cursor.description])(*row)
+
+
 class IdentityGroupingTests(unittest.TestCase):
     def test_tmdb_and_imdb(self):
         a = movie("a", {"Tmdb": "123", "Imdb": "tt123"})
@@ -80,6 +85,7 @@ class IdentityGroupingTests(unittest.TestCase):
             v, j = video.cursor(), jf.cursor()
             v.executescript("CREATE TABLE movie(idMovie INTEGER,idFile INTEGER); CREATE TABLE files(idFile INTEGER,idPath INTEGER); CREATE TABLE videoversion(idMedia INTEGER,idFile INTEGER,media_type TEXT); INSERT INTO movie VALUES(681,5103); INSERT INTO files VALUES(5103,1315);")
             j.executescript("CREATE TABLE jellyfin(jellyfin_id TEXT,kodi_id INTEGER,kodi_fileid INTEGER,kodi_pathid INTEGER,media_type TEXT); INSERT INTO jellyfin VALUES('alien',681,5102,1314,'movie');")
+            j.row_factory = named_row
             ref = (681,5102,1314,None,'movie','Movie','lib',None)
             self.assertEqual(module.recover_primary_reference(v,j,'alien',ref)[:3], (681,5103,1315))
             self.assertEqual(j.execute("SELECT kodi_fileid,kodi_pathid FROM jellyfin").fetchone(), (5103,1315))
@@ -89,6 +95,7 @@ class IdentityGroupingTests(unittest.TestCase):
         with sqlite3.connect(":memory:") as jf:
             j = jf.cursor()
             j.executescript("CREATE TABLE jellyfin(jellyfin_id TEXT,media_type TEXT); INSERT INTO jellyfin VALUES('movie-a','movie');")
+            j.row_factory = named_row
             external = (1, 11, 1, None, 'movie', 'Movie', 'lib', 'folder-a')
             grouped = (1, 11, 1, None, 'movie', 'Movie', 'lib', 'movie-a')
             self.assertFalse(module.grouped_reference(j, external))
