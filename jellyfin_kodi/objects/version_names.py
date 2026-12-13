@@ -116,6 +116,34 @@ def disc_number(item, source, obj, text):
 
 # Technical tags are derived from individual editions, not the primary file.
 TECHNICAL_TAGS = frozenset(("UHD-BD", "Blu-ray", "Dolby Vision FEL", "Dolby Vision MEL", "Dolby Vision Hybrid", "REMUX"))
+def grouped_tags(cursor, movie_id, item_type, incoming, multiple_sources):
+    """Include Kodi editions outside the current Jellyfin library snapshot."""
+    cursor.execute("""
+        SELECT v.idFile, f.strFilename, t.name,
+               (SELECT MAX(s.iVideoWidth) FROM streamdetails s
+                WHERE s.idFile=v.idFile AND s.iStreamType=0)
+        FROM videoversion v JOIN files f ON f.idFile=v.idFile
+        LEFT JOIN videoversiontype t ON t.id=v.idType
+        WHERE v.idMedia=? AND v.media_type='movie' AND v.itemType=?
+    """, (movie_id, item_type))
+    editions = cursor.fetchall()
+    if not multiple_sources and len(editions) < 2:
+        return incoming
+
+    cursor.execute("""SELECT t.name FROM tag t JOIN tag_link l ON t.tag_id=l.tag_id
+                      WHERE l.media_id=? AND l.media_type='movie'""", (movie_id,))
+    tags = set(incoming) | {r[0] for r in cursor.fetchall() if r[0] != "Favorite movies"}
+    for _, filename, label, width in editions:
+        if "bonus disc" in (label or "").lower():
+            continue
+        if (filename or "").lower().endswith((".bdmv", ".mpls")):
+            if width in (3840, 4096):
+                tags.add("UHD-BD")
+            elif width in (1920, 1440):
+                tags.add("Blu-ray")
+    return sorted(tags)
+
+
 def edition_tags(item, source, obj):
     tags = set(item.get("Tags") or []) & TECHNICAL_TAGS
     label = version_label(item, source, obj).split(" - ")

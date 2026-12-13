@@ -22,7 +22,7 @@ from ..helper.utils import find_library
 from ..helper.exceptions import PathValidationException
 
 from .obj import Objects
-from .version_names import version_label, distinct_label, edition_tags
+from .version_names import version_label, distinct_label, edition_tags, grouped_tags
 from .version_grouping import eligible, source_for_item, IdentityIndex, valid_reference, recover_primary_reference, grouped_reference, merge_existing_versions
 from .ratings import collect_bluray_audio, collect_source_ratings, sync_source_ratings, nfo_candidates, read_adjacent_nfos
 from .kodi import Movies as KodiDb, queries as QU
@@ -185,9 +185,9 @@ class Movies(KodiDb):
         self.update_path(*values(obj, QU.update_path_movie_obj))
         self.update_file(*values(obj, QU.update_file_obj))
         # Preserve local tags on grouped movies. Favorite state stays server-driven.
-        if self.versions_enabled() and len(obj["media_sources"]) > 1:
-            self.cursor.execute("SELECT t.name FROM tag t JOIN tag_link l ON t.tag_id=l.tag_id WHERE l.media_id=? AND l.media_type='movie'", (obj["MovieId"],))
-            obj["Tags"] = sorted(set(obj["Tags"]) | {r[0] for r in self.cursor.fetchall() if r[0] != "Favorite movies"})
+        if self.versions_enabled():
+            obj["Tags"] = grouped_tags(self.cursor, obj["MovieId"], self.itemtype,
+                                       obj["Tags"], len(obj["media_sources"]) > 1)
         self.add_tags(*values(obj, QU.add_tags_movie_obj))
         self.add_genres(*values(obj, QU.add_genres_movie_obj))
         self.add_studios(*values(obj, QU.add_studios_movie_obj))

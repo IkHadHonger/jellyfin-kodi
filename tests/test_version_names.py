@@ -12,6 +12,31 @@ distinct_label = module.distinct_label
 
 
 class VersionNamesTest(unittest.TestCase):
+    def test_one_server_source_with_native_discs(self):
+        import sqlite3
+        with sqlite3.connect(":memory:") as db:
+            c = db.cursor()
+            c.executescript("""
+                CREATE TABLE videoversion(idFile,idMedia,media_type,itemType,idType);
+                CREATE TABLE videoversiontype(id,name);
+                CREATE TABLE files(idFile,strFilename);
+                CREATE TABLE streamdetails(idFile,iStreamType,iVideoWidth);
+                CREATE TABLE tag(tag_id,name);
+                CREATE TABLE tag_link(tag_id,media_id,media_type);
+                INSERT INTO tag VALUES(1,'local'),(2,'Favorite movies');
+                INSERT INTO tag_link VALUES(1,18,'movie'),(2,18,'movie');
+                INSERT INTO files VALUES(1,'film.mkv'),(2,'00800.mpls'),(3,'index.bdmv');
+                INSERT INTO streamdetails VALUES(1,0,3840),(2,0,1920),(3,0,3840),(3,0,0);
+                INSERT INTO videoversion VALUES(1,18,'movie',1,1),(2,18,'movie',1,2),(3,18,'movie',1,3);
+            """)
+            def tags():
+                return set(module.grouped_tags(c, 18, 1, ['REMUX'], False))
+            self.assertEqual(tags(), {'REMUX','local','Blu-ray','UHD-BD'})
+            c.execute("UPDATE videoversion SET itemType=2 WHERE idFile=3")
+            self.assertEqual(tags(), {'REMUX','local','Blu-ray'})
+            c.execute("UPDATE videoversion SET idMedia=19 WHERE idFile=2")
+            self.assertEqual(tags(), {'REMUX'})
+
     def test_disc_and_remux(self):
         obj = {"Video": [{"width": 3840, "hdrtype": "hdr10"}],
                "Audio": [{"codec": "dtshd_ma", "channels": 6}]}
