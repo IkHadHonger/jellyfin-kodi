@@ -7,6 +7,8 @@ on:
       - feature/native-video-versions
     paths:
       - '.github/workflows/deploy-to-my-repo.yml'
+      - 'jellyfin_kodi/**'
+      - 'tests/**'
 
 permissions:
   contents: read

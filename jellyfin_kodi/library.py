@@ -939,22 +939,13 @@ class RemovedWorker(threading.Thread):
                 except queue.Empty:
                     break
 
-                if item["Type"] == "Movie":
-                    obj = movies.remove
-                elif item["Type"] in ["Series", "Season", "Episode"]:
-                    obj = tvshows.remove
-                elif item["Type"] in [
-                    "MusicAlbum",
-                    "MusicArtist",
-                    "AlbumArtist",
-                    "Audio",
-                ]:
-                    obj = music.remove
-                elif item["Type"] == "MusicVideo":
-                    obj = musicvideos.remove
-
                 try:
-                    obj(item["Id"])
+                    handlers = ({"Movie": movies.remove, "Series": tvshows.remove, "Season": tvshows.remove, "Episode": tvshows.remove, "MusicVideo": musicvideos.remove} if kodidb.db_file == "video" else {kind: music.remove for kind in ("MusicAlbum", "MusicArtist", "AlbumArtist", "Audio")})
+                    obj = handlers.get(item.get("Type"))
+                    if obj is None:
+                        LOG.warning("Ignoring unsupported removal type %s", item.get("Type"))
+                    else:
+                        obj(item["Id"])
                 except LibraryException as error:
                     # TODO: Fixme; We're catching all LibraryException here,
                     # but silently ignoring any that isn't the exit condition.

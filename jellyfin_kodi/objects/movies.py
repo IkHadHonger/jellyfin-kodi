@@ -71,8 +71,16 @@ class Movies(KodiDb):
 
             if self.versions_enabled():
                 # Only process primary movie files, not versions and extras; those are processed in add_versions.
-                if not self.check_movie_file_primary(obj["MovieId"], obj["FileId"]):
-                    return
+                if self.get(*values(obj, QU.get_movie_obj)) is not None and not self.check_movie_file_primary(obj["MovieId"], obj["FileId"]):
+                    # A manually grouped secondary can still be the server primary.
+                    if e_item[7] and any(s.get("Id") == e_item[7] for s in (item.get("MediaSources") or []) if isinstance(s, dict)):
+                        return
+                    self.cursor.execute("SELECT idFile FROM movie WHERE idMovie = ?", (obj["MovieId"],))
+                    obj["FileId"] = self.cursor.fetchone()[0]
+                    self.cursor.execute("SELECT idPath FROM files WHERE idFile = ?", (obj["FileId"],))
+                    row = self.cursor.fetchone()
+                    if row:
+                        obj["PathId"] = row[0]
         except TypeError:
             update = False
             LOG.debug("MovieId %s not found", obj["Id"])
@@ -266,8 +274,12 @@ class Movies(KodiDb):
             file_id = row[1]
             if file_id not in self.current_file_ids:
                 item_id = self.jellyfin_db.get_item_by_file_id(file_id, "movie")
-                self.delete_video_version(file_id, type_id)
-                if item_id and item_id != obj["Id"]:
+                if not item_id or item_id == obj["Id"]:
+                    continue  # Preserve manually managed or ambiguous files.
+                self.jellyfin_db.cursor.execute(QUEM.get_item, (item_id,))
+                reference = self.jellyfin_db.cursor.fetchone()
+                if reference and reference[7] == obj["Id"]:
+                    self.delete_video_version(file_id, type_id)
                     self.jellyfin_db.remove_item(item_id)
 
     def movie_add(self, obj):
@@ -540,6 +552,14 @@ class Movies(KodiDb):
         except TypeError:
             return
 
+        if obj["Media"] == "movie" and self.has_video_versions():
+            # Never delete the shared movie on removal of a grouped secondary.
+            self.jellyfin_db.cursor.execute("SELECT jellyfin_id FROM jellyfin WHERE kodi_id = ? AND media_type = ? AND jellyfin_id != ?", (obj["KodiId"], "movie", item_id))
+            siblings = self.jellyfin_db.cursor.fetchall()
+            if siblings and self.check_movie_file_primary(obj["KodiId"], obj["FileId"]):
+                LOG.warning("Deferring shared movie deletion for %s; other references remain", item_id)
+                self.jellyfin_db.remove_item(item_id)
+                return
         if obj["Media"] == "movie" and self.has_video_versions() and not self.check_movie_file_primary(obj["KodiId"], obj["FileId"]):
             for type_id, file_id in self.get_videoversions(obj["KodiId"]):
                 if file_id == obj["FileId"]:
