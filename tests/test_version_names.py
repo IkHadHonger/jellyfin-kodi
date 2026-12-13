@@ -1,6 +1,14 @@
 import unittest
 
-from jellyfin_kodi.objects.version_names import version_label, distinct_label
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+
+# Load the pure helper without importing Kodi runtime modules.
+spec = spec_from_file_location("version_names", Path(__file__).resolve().parents[1] / "jellyfin_kodi" / "objects" / "version_names.py")
+module = module_from_spec(spec)
+spec.loader.exec_module(module)
+version_label = module.version_label
+distinct_label = module.distinct_label
 
 
 class VersionNamesTest(unittest.TestCase):
