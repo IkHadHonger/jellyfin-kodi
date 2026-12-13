@@ -87,3 +87,23 @@ class IdentityGroupingTests(unittest.TestCase):
             self.assertEqual(v.execute("SELECT idMedia FROM videoversion ORDER BY idFile").fetchall(), [(1,),(1,)])
             self.assertEqual(v.execute("SELECT * FROM bookmark").fetchall(), [(22,123.0)])
             self.assertEqual(j.execute("SELECT kodi_id,jellyfin_parent_id FROM jellyfin WHERE jellyfin_id='b'").fetchone(), (1,'a'))
+
+    def test_collection_merge(self):
+        import sqlite3
+        for first, second, expected in ((7, 7, True), (None, 7, True), (7, None, True), (7, 8, False)):
+            with self.subTest(first=first, second=second), sqlite3.connect(":memory:") as video, sqlite3.connect(":memory:") as jf:
+                v, j = video.cursor(), jf.cursor()
+                v.executescript("CREATE TABLE movie(idMovie INTEGER,idFile INTEGER,idSet INTEGER); CREATE TABLE sets(idSet INTEGER); INSERT INTO sets VALUES (7),(8); CREATE TABLE files(idFile INTEGER); CREATE TABLE videoversion(idFile INTEGER,idMedia INTEGER,media_type TEXT,itemType INTEGER); CREATE TABLE bookmark(idFile INTEGER,timeInSeconds REAL); INSERT INTO files VALUES (11),(22),(33); INSERT INTO videoversion VALUES (11,1,'movie',0),(22,2,'movie',0),(33,3,'movie',0); INSERT INTO bookmark VALUES (22,123); CREATE TRIGGER delete_version AFTER DELETE ON movie BEGIN DELETE FROM videoversion WHERE idMedia=OLD.idMovie AND media_type='movie'; END;")
+                v.executemany("INSERT INTO movie VALUES (?,?,?)", [(1,11,first),(2,22,second),(3,33,7)])
+                j.executescript("CREATE TABLE jellyfin(jellyfin_id TEXT,kodi_id INTEGER,media_type TEXT,jellyfin_parent_id TEXT,parent_id INTEGER);")
+                j.executemany("INSERT INTO jellyfin VALUES (?,?,'movie',NULL,?)", [('a',1,first),('b',2,second),('c',3,7)])
+                a = (1,11,0,first,'movie','Movie','lib',None)
+                b = (2,22,0,second,'movie','Movie','lib',None)
+                self.assertEqual(module.merge_existing_versions(v,j,'a',a,'b',b), expected)
+                if expected:
+                    self.assertEqual(v.execute("SELECT idMovie,idSet FROM movie ORDER BY idMovie").fetchall(), [(1,7),(3,7)])
+                    self.assertEqual(v.execute("SELECT idFile,idMedia FROM videoversion ORDER BY idFile").fetchall(), [(11,1),(22,1),(33,3)])
+                    self.assertEqual(j.execute("SELECT kodi_id,parent_id FROM jellyfin WHERE jellyfin_id='b'").fetchone(), (1,7))
+                    self.assertEqual(v.execute("SELECT * FROM bookmark").fetchall(), [(22,123.0)])
+                else:
+                    self.assertEqual(v.execute("SELECT COUNT(*) FROM movie").fetchone(), (3,))

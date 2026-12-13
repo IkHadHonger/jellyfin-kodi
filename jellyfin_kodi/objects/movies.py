@@ -353,6 +353,10 @@ class Movies(KodiDb):
                 version["FileId"] = self.add_file(*values(version, QU.add_file_obj))
                 self.add_videoversion(*values(version, QU.add_video_version_obj))
             self.jellyfin_db.add_reference(*values(version, QUEM.add_reference_movie_obj))
+            self.cursor.execute("SELECT idSet FROM movie WHERE idMovie = ?", (obj["MovieId"],))
+            membership = self.cursor.fetchone()
+            if membership and membership[0] not in (None, 0, -1):
+                self.jellyfin_db.update_parent_id(membership[0], version["Id"])
             self.current_file_ids.add(version["FileId"])
             self.item_ids.append(version["Id"])
 
@@ -530,7 +534,8 @@ class Movies(KodiDb):
             temp_obj = dict(obj)
             temp_obj["Movie"] = movie
             temp_obj["MovieId"] = obj["Current"][temp_obj["Movie"]]
-            self.remove_from_boxset(*values(temp_obj, QU.delete_movie_set_obj))
+            if temp_obj["MovieId"] not in obj["RetainedMovieIds"]:
+                self.remove_from_boxset(*values(temp_obj, QU.delete_movie_set_obj))
             self.jellyfin_db.update_parent_id(
                 *values(temp_obj, QUEM.delete_parent_boxset_obj)
             )
@@ -556,6 +561,7 @@ class Movies(KodiDb):
             movies = {}
 
         obj["Current"] = movies
+        obj["RetainedMovieIds"] = set()
 
         for all_movies in server.get_movies_by_boxset(obj["Id"]):
             for movie in all_movies["Items"]:
@@ -573,6 +579,7 @@ class Movies(KodiDb):
 
                     continue
 
+                obj["RetainedMovieIds"].add(temp_obj["MovieId"])
                 if temp_obj["Id"] not in obj["Current"]:
 
                     self.set_boxset(*values(temp_obj, QU.update_movie_set_obj))

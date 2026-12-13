@@ -125,7 +125,7 @@ def valid_reference(cursor, reference):
 def merge_existing_versions(video, jf, primary_id, primary_ref, secondary_id, secondary_ref):
     """Move a standalone movie's existing file without touching file-level state.
 
-    Reject shared, manually grouped, collection-linked, or inconsistent rows.
+    Reject shared, manually grouped, conflicting collection, or inconsistent rows.
     Savepoints protect both databases against statement failures.
     """
     target, target_file = primary_ref[:2]
@@ -136,11 +136,14 @@ def merge_existing_versions(video, jf, primary_id, primary_ref, secondary_id, se
         return False
     if not valid_reference(video, primary_ref) or not valid_reference(video, secondary_ref):
         return False
+    collections = set()
     for mid, fid in ((target, target_file), (old, old_file)):
         video.execute("SELECT idFile, idSet FROM movie WHERE idMovie = ?", (mid,))
         row = video.fetchone()
-        if not row or row[0] != fid or row[1] not in (None, 0, -1):
+        if not row or row[0] != fid:
             return False
+        if row[1] not in (None, 0, -1):
+            collections.add(row[1])
         video.execute("SELECT idFile, itemType FROM videoversion WHERE idMedia = ? AND media_type = 'movie'", (mid,))
         assets = video.fetchall()
         if len(assets) != 1 or assets[0][0] != fid:
@@ -149,12 +152,19 @@ def merge_existing_versions(video, jf, primary_id, primary_ref, secondary_id, se
         refs = jf.fetchall()
         if len(refs) != 1 or refs[0][0] != (primary_id if mid == target else secondary_id):
             return False
+    collections.update(ref[3] for ref in (primary_ref, secondary_ref) if ref[3] not in (None, 0, -1))
+    if len(collections) > 1:
+        return False
+    collection = next(iter(collections), None)
+    if collection is not None:
+        video.execute("SELECT 1 FROM sets WHERE idSet = ?", (collection,))
+        if video.fetchone() is None:
+            return False
     video.execute("SELECT itemType FROM videoversion WHERE idFile = ?", (target_file,))
     target_type = video.fetchone()[0]
     video.execute("SELECT itemType FROM videoversion WHERE idFile = ?", (old_file,))
     if video.fetchone()[0] != target_type:
         return False
-    # Preserve the secondary's artwork and rating data on disk in a recovery record.
     # No physical file, file row, streamdetails, or bookmark is deleted.
     video.execute("SAVEPOINT merge_versions")
     jf.execute("SAVEPOINT merge_versions")
@@ -166,7 +176,14 @@ def merge_existing_versions(video, jf, primary_id, primary_ref, secondary_id, se
         jf.execute("UPDATE jellyfin SET kodi_id = ?, jellyfin_parent_id = ? WHERE jellyfin_id = ? AND kodi_id = ?", (target, primary_id, secondary_id, old))
         if jf.rowcount != 1:
             raise RuntimeError("Reference move failed")
+        if collection is not None:
+            video.execute("UPDATE movie SET idSet = ? WHERE idMovie = ?", (collection, target))
+            jf.execute("UPDATE jellyfin SET parent_id = ? WHERE kodi_id = ? AND media_type = 'movie'", (collection, target))
         video.execute("DELETE FROM movie WHERE idMovie = ?", (old,))
+        if collection is not None:
+            video.execute("SELECT idSet FROM movie WHERE idMovie = ?", (target,))
+            if video.fetchone() != (collection,):
+                raise RuntimeError("Collection membership lost")
         video.execute("SELECT 1 FROM files WHERE idFile = ?", (old_file,))
         if video.fetchone() is None:
             raise RuntimeError("Movie deletion removed file")
