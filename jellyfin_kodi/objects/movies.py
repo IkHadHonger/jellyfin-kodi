@@ -22,6 +22,7 @@ from ..helper.utils import find_library
 from ..helper.exceptions import PathValidationException
 
 from .obj import Objects
+from .version_names import version_label, distinct_label
 from .ratings import collect_bluray_audio, collect_source_ratings, sync_source_ratings
 from .kodi import Movies as KodiDb, queries as QU
 
@@ -146,6 +147,9 @@ class Movies(KodiDb):
 
         obj["Tags"] = tags
         obj["media_sources"] = item.get("MediaSources") or []
+        primary_source = next((s for s in obj["media_sources"] if isinstance(s, dict) and s.get("Id") == obj["Id"]), {})
+        self.used_version_labels = set()
+        obj["VersionLabel"] = distinct_label(version_label(item, primary_source, obj), obj["Id"], self.used_version_labels) if self.versions_enabled() and len(obj["media_sources"]) > 1 else None
 
         if update:
             self.movie_update(obj)
@@ -165,6 +169,10 @@ class Movies(KodiDb):
         self.artwork.add(obj["Artwork"], obj["MovieId"], "movie")
         self.item_ids.append(obj["Id"])
         if self.versions_enabled():
+            if obj["VersionLabel"]:
+                obj["VideoVersionItemType"] = self.itemtype
+                obj["VideoVersionTypeId"] = self.get_or_create_videoversiontype(obj["VersionLabel"], obj["SourceFilename"], explicit=True)
+                self.update_videoversion(*values(obj, QU.update_video_version_obj))
             self.artwork.add(obj["Artwork"], obj["FileId"], "videoversion")
             self.current_file_ids = {obj["FileId"]}
             complete = self.add_versions(API, obj)
@@ -226,7 +234,8 @@ class Movies(KodiDb):
             version["PathId"] = self.add_path(*values(version, QU.add_path_obj))
 
             # Find the correct version name for this source
-            version_type_id = self.get_or_create_videoversiontype(source.get("Name"), version["SourceFilename"], extra)
+            label = distinct_label(version_label(jfitem, source, version), version["Id"], self.used_version_labels) if not extra else source.get("Name")
+            version_type_id = self.get_or_create_videoversiontype(label, version["SourceFilename"], extra, explicit=not extra)
             version["VideoVersionTypeId"] = version_type_id
             version["VideoVersionItemType"] = self.itemtype + 1 if extra else self.itemtype
 
@@ -279,7 +288,7 @@ class Movies(KodiDb):
             if obj["Id"] == source["Id"]:
                 version_name = source.get("Name")
                 break
-        version_type_id = self.get_or_create_videoversiontype(version_name, obj["SourceFilename"])
+        version_type_id = self.get_or_create_videoversiontype(obj["VersionLabel"] or version_name, obj["SourceFilename"], explicit=bool(obj["VersionLabel"]))
         obj["VideoVersionTypeId"] = version_type_id
 
         self.add(*values(obj, QU.add_movie_obj))

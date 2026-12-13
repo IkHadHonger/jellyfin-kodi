@@ -83,7 +83,7 @@ class Movies(Kodi):
         self.cursor.execute(QU.count_video_version, args)
         return self.cursor.fetchone()[0]
 
-    def get_or_create_videoversiontype(self, name, filepath, extra=False):
+    def get_or_create_videoversiontype(self, name, filepath, extra=False, explicit=False):
         """Retrieve or create a video version type based on the Jellyfin version name or filename."""
         # If versions are disabled, always return the standard edition
         if not self.versions_enabled():
@@ -101,7 +101,7 @@ class Movies(Kodi):
 
         # If the Jellyfin version name matches the filename completely, a good version name
         # wasn't created automatically, so extract it, or set to Standard Edition
-        if not extra and test_name == filename:
+        if not explicit and not extra and test_name == filename:
             # Check for ' - XXXX' at end of the name to use for version name
             match = re.search(r" - (.+)$", name)
             if match:
@@ -110,7 +110,7 @@ class Movies(Kodi):
                 name = None
 
         # Set Standard Edition for empty names or DVD/Bluray folders
-        if not name or filename.lower() in ("index", "video_ts"):
+        if not name or (not explicit and filename.lower() in ("index", "video_ts")):
             return 40400
 
         # Remove */3D suffixes that Jellyfin adds (ie '.mvc/3D') as long as 3D in the name already
