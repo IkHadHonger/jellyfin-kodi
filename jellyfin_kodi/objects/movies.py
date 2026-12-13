@@ -23,7 +23,7 @@ from ..helper.exceptions import PathValidationException
 
 from .obj import Objects
 from .version_names import version_label, distinct_label, edition_tags
-from .version_grouping import eligible, source_for_item, IdentityIndex, valid_reference, merge_existing_versions
+from .version_grouping import eligible, source_for_item, IdentityIndex, valid_reference, recover_primary_reference, grouped_reference, merge_existing_versions
 from .ratings import collect_bluray_audio, collect_source_ratings, sync_source_ratings, nfo_candidates, read_adjacent_nfos
 from .kodi import Movies as KodiDb, queries as QU
 
@@ -58,6 +58,9 @@ class Movies(KodiDb):
         """If item does not exist, entry will be added.
         If item exists, entry will be updated.
         """
+        if self.versions_enabled() and e_item and not valid_reference(self.cursor, e_item):
+            e_item = recover_primary_reference(
+                self.cursor, self.jellyfin_db.cursor, item["Id"], e_item)
         if self.versions_enabled() and e_item and not valid_reference(self.cursor, e_item):
             # Do not reuse stale Kodi IDs: another movie may have acquired them.
             LOG.info("Discarding stale mapping for %s", item["Id"])
@@ -214,7 +217,9 @@ class Movies(KodiDb):
         """Use a single library snapshot per worker; preserve existing live entries."""
         if not eligible(item):
             return item, False
-        if reference and reference[7] and valid_reference(self.cursor, reference) and not self.check_movie_file_primary(reference[0], reference[1]):
+        if (reference and grouped_reference(self.jellyfin_db.cursor, reference)
+                and valid_reference(self.cursor, reference)
+                and not self.check_movie_file_primary(reference[0], reference[1])):
             return item, True
         if len(item.get("MediaSources") or []) > 1:
             return item, False
@@ -243,26 +248,33 @@ class Movies(KodiDb):
         for candidate in group:
             candidate_id = candidate["Id"]
             row = self.jellyfin_db.get_item_by_id(candidate_id)
+            row = recover_primary_reference(
+                self.cursor, self.jellyfin_db.cursor, candidate_id, row)
             references[candidate_id] = row if valid_reference(self.cursor, row) else None
         existing = {row[0] for row in references.values() if row is not None}
         if len(existing) > 1:
-            if settings("mergeExistingVersions") != "true" or len(group) != 2 or len(existing) != 2:
+            if settings("mergeExistingVersions") != "true" or len(existing) != len(group):
                 return item, False
-            primary, secondary = sorted(group, key=lambda candidate: references[candidate["Id"]][0])
-            primary_ref, secondary_ref = references[primary["Id"]], references[secondary["Id"]]
-            try:
-                if not merge_existing_versions(self.cursor, self.jellyfin_db.cursor,
-                                               primary["Id"], primary_ref, secondary["Id"], secondary_ref):
+            ordered = sorted(group, key=lambda candidate: references[candidate["Id"]][0])
+            primary = ordered[0]
+            primary_ref = references[primary["Id"]]
+            for secondary in ordered[1:]:
+                secondary_ref = references[secondary["Id"]]
+                try:
+                    if not merge_existing_versions(self.cursor, self.jellyfin_db.cursor,
+                                                   primary["Id"], primary_ref,
+                                                   secondary["Id"], secondary_ref):
+                        return item, False
+                except Exception as error:
+                    LOG.warning("Existing version migration rolled back: %s", error)
                     return item, False
-            except Exception as error:
-                LOG.warning("Existing version migration rolled back: %s", error)
-                return item, False
-            self.migrated_file_ids.add(secondary_ref[1])
-            LOG.info("Merged standalone movie versions %s and %s", primary["Id"], secondary["Id"])
+                self.migrated_file_ids.add(secondary_ref[1])
+                LOG.info("Merged standalone movie versions %s and %s", primary["Id"], secondary["Id"])
             if item["Id"] != primary["Id"]:
                 self.movie(primary)
                 return item, True
-            references[secondary["Id"]] = self.jellyfin_db.get_item_by_id(secondary["Id"])
+            for secondary in ordered[1:]:
+                references[secondary["Id"]] = self.jellyfin_db.get_item_by_id(secondary["Id"])
         primary = next((candidate for candidate in group if references[candidate["Id"]] and
                         self.check_movie_file_primary(references[candidate["Id"]][0], references[candidate["Id"]][1])), item)
         if primary["Id"] != item["Id"]:

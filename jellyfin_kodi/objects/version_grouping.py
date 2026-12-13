@@ -122,6 +122,67 @@ def valid_reference(cursor, reference):
     cursor.execute("SELECT 1 FROM videoversion WHERE idMedia = ? AND idFile = ? AND media_type = 'movie'", (reference[0], reference[1]))
     return cursor.fetchone() is not None
 
+def recover_primary_reference(video, jf, jellyfin_id, reference):
+    """Repair only a stale file/path pointer when the mapped Kodi movie is intact."""
+    if not reference or valid_reference(video, reference):
+        return reference
+    movie_id = reference[0]
+    video.execute("""SELECT m.idFile,f.idPath FROM movie m
+                     JOIN files f ON f.idFile=m.idFile WHERE m.idMovie=?""", (movie_id,))
+    row = video.fetchone()
+    if not row:
+        return reference
+    jf.execute("""SELECT COUNT(*) FROM jellyfin
+                  WHERE jellyfin_id=? AND kodi_id=? AND media_type='movie'""",
+               (jellyfin_id, movie_id))
+    if jf.fetchone() != (1,):
+        return reference
+    jf.execute("""UPDATE jellyfin SET kodi_fileid=?,kodi_pathid=?
+                  WHERE jellyfin_id=? AND kodi_id=? AND media_type='movie'""",
+               (row[0], row[1], jellyfin_id, movie_id))
+    repaired = list(reference)
+    repaired[1], repaired[2] = row
+    return tuple(repaired)
+
+def grouped_reference(jf, reference):
+    """True only when ParentId points at a synchronized movie, not a server folder."""
+    if not reference or not reference[7]:
+        return False
+    jf.execute("SELECT 1 FROM jellyfin WHERE jellyfin_id=? AND media_type='movie'", (reference[7],))
+    return jf.fetchone() is not None
+
+def _has_table(cursor, name):
+    cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,))
+    return cursor.fetchone() is not None
+
+def _preserve_movie_metadata(video, target, old):
+    """Union non-destructive movie metadata before Kodi's delete trigger runs."""
+    if _has_table(video, "tag_link"):
+        video.execute("""INSERT OR IGNORE INTO tag_link(tag_id,media_id,media_type)
+                         SELECT tag_id,?,'movie' FROM tag_link
+                         WHERE media_id=? AND media_type='movie'""", (target, old))
+    if _has_table(video, "uniqueid"):
+        video.execute("""INSERT INTO uniqueid(media_id,media_type,value,type)
+                         SELECT ?,'movie',s.value,s.type FROM uniqueid s
+                         WHERE s.media_id=? AND s.media_type='movie'
+                         AND NOT EXISTS (SELECT 1 FROM uniqueid t WHERE t.media_id=?
+                         AND t.media_type='movie' AND t.type=s.type AND t.value=s.value)""",
+                      (target, old, target))
+    if _has_table(video, "rating"):
+        video.execute("""INSERT INTO rating(media_id,media_type,rating_type,rating,votes)
+                         SELECT ?,'movie',s.rating_type,s.rating,s.votes FROM rating s
+                         WHERE s.media_id=? AND s.media_type='movie'
+                         AND NOT EXISTS (SELECT 1 FROM rating t WHERE t.media_id=?
+                         AND t.media_type='movie' AND t.rating_type=s.rating_type)""",
+                      (target, old, target))
+    if _has_table(video, "art"):
+        video.execute("""INSERT INTO art(media_id,media_type,type,url)
+                         SELECT ?,'movie',s.type,s.url FROM art s
+                         WHERE s.media_id=? AND s.media_type='movie'
+                         AND NOT EXISTS (SELECT 1 FROM art t WHERE t.media_id=?
+                         AND t.media_type='movie' AND t.type=s.type)""",
+                      (target, old, target))
+
 def merge_existing_versions(video, jf, primary_id, primary_ref, secondary_id, secondary_ref):
     """Move a standalone movie's existing file without touching file-level state.
 
@@ -132,7 +193,7 @@ def merge_existing_versions(video, jf, primary_id, primary_ref, secondary_id, se
     old, old_file = secondary_ref[:2]
     if target == old or target_file == old_file or primary_ref[6] != secondary_ref[6]:
         return False
-    if primary_ref[7] or secondary_ref[7]:
+    if grouped_reference(jf, primary_ref) or grouped_reference(jf, secondary_ref):
         return False
     if not valid_reference(video, primary_ref) or not valid_reference(video, secondary_ref):
         return False
@@ -146,11 +207,19 @@ def merge_existing_versions(video, jf, primary_id, primary_ref, secondary_id, se
             collections.add(row[1])
         video.execute("SELECT idFile, itemType FROM videoversion WHERE idMedia = ? AND media_type = 'movie'", (mid,))
         assets = video.fetchall()
-        if len(assets) != 1 or assets[0][0] != fid:
+        if mid == target:
+            if not assets or not any(asset[0] == fid for asset in assets):
+                return False
+        elif len(assets) != 1 or assets[0][0] != fid:
             return False
-        jf.execute("SELECT jellyfin_id FROM jellyfin WHERE kodi_id = ? AND media_type = 'movie'", (mid,))
+        jf.execute("SELECT jellyfin_id,jellyfin_parent_id FROM jellyfin WHERE kodi_id = ? AND media_type = 'movie'", (mid,))
         refs = jf.fetchall()
-        if len(refs) != 1 or refs[0][0] != (primary_id if mid == target else secondary_id):
+        if mid == target:
+            if not any(row[0] == primary_id for row in refs):
+                return False
+            if any(row[0] != primary_id and row[1] != primary_id for row in refs):
+                return False
+        elif len(refs) != 1 or refs[0][0] != secondary_id:
             return False
     collections.update(ref[3] for ref in (primary_ref, secondary_ref) if ref[3] not in (None, 0, -1))
     if len(collections) > 1:
@@ -179,6 +248,7 @@ def merge_existing_versions(video, jf, primary_id, primary_ref, secondary_id, se
         if collection is not None:
             video.execute("UPDATE movie SET idSet = ? WHERE idMovie = ?", (collection, target))
             jf.execute("UPDATE jellyfin SET parent_id = ? WHERE kodi_id = ? AND media_type = 'movie'", (collection, target))
+        _preserve_movie_metadata(video, target, old)
         video.execute("DELETE FROM movie WHERE idMovie = ?", (old,))
         if collection is not None:
             video.execute("SELECT idSet FROM movie WHERE idMovie = ?", (target,))

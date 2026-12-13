@@ -74,6 +74,64 @@ class IdentityGroupingTests(unittest.TestCase):
             cursor.execute("INSERT INTO videoversion VALUES (7, 9, 'movie')")
             self.assertTrue(module.valid_reference(cursor, (7, 9)))
 
+    def test_recover_stale_primary_file_reference(self):
+        import sqlite3
+        with sqlite3.connect(":memory:") as video, sqlite3.connect(":memory:") as jf:
+            v, j = video.cursor(), jf.cursor()
+            v.executescript("CREATE TABLE movie(idMovie INTEGER,idFile INTEGER); CREATE TABLE files(idFile INTEGER,idPath INTEGER); CREATE TABLE videoversion(idMedia INTEGER,idFile INTEGER,media_type TEXT); INSERT INTO movie VALUES(681,5103); INSERT INTO files VALUES(5103,1315);")
+            j.executescript("CREATE TABLE jellyfin(jellyfin_id TEXT,kodi_id INTEGER,kodi_fileid INTEGER,kodi_pathid INTEGER,media_type TEXT); INSERT INTO jellyfin VALUES('alien',681,5102,1314,'movie');")
+            ref = (681,5102,1314,None,'movie','Movie','lib',None)
+            self.assertEqual(module.recover_primary_reference(v,j,'alien',ref)[:3], (681,5103,1315))
+            self.assertEqual(j.execute("SELECT kodi_fileid,kodi_pathid FROM jellyfin").fetchone(), (5103,1315))
+
+    def test_folder_parent_is_not_grouped_movie(self):
+        import sqlite3
+        with sqlite3.connect(":memory:") as jf:
+            j = jf.cursor()
+            j.executescript("CREATE TABLE jellyfin(jellyfin_id TEXT,media_type TEXT); INSERT INTO jellyfin VALUES('movie-a','movie');")
+            external = (1, 11, 1, None, 'movie', 'Movie', 'lib', 'folder-a')
+            grouped = (1, 11, 1, None, 'movie', 'Movie', 'lib', 'movie-a')
+            self.assertFalse(module.grouped_reference(j, external))
+            self.assertTrue(module.grouped_reference(j, grouped))
+
+    def test_merge_three_existing_versions(self):
+        import sqlite3
+        with sqlite3.connect(":memory:") as video, sqlite3.connect(":memory:") as jf:
+            v, j = video.cursor(), jf.cursor()
+            v.executescript("CREATE TABLE movie(idMovie INTEGER,idFile INTEGER,idSet INTEGER); CREATE TABLE files(idFile INTEGER); CREATE TABLE videoversion(idFile INTEGER,idMedia INTEGER,media_type TEXT,itemType INTEGER); CREATE TABLE bookmark(idFile INTEGER,timeInSeconds REAL); INSERT INTO movie VALUES(1,11,NULL),(2,22,NULL),(3,33,NULL); INSERT INTO files VALUES(11),(22),(33); INSERT INTO videoversion VALUES(11,1,'movie',1),(22,2,'movie',1),(33,3,'movie',1); CREATE TRIGGER delete_version AFTER DELETE ON movie BEGIN DELETE FROM videoversion WHERE idMedia=OLD.idMovie AND media_type='movie'; END;")
+            j.executescript("CREATE TABLE jellyfin(jellyfin_id TEXT,kodi_id INTEGER,media_type TEXT,jellyfin_parent_id TEXT,parent_id INTEGER); INSERT INTO jellyfin VALUES('a',1,'movie',NULL,NULL),('b',2,'movie',NULL,NULL),('c',3,'movie',NULL,NULL);")
+            a=(1,11,0,None,'movie','Movie','lib',None)
+            b=(2,22,0,None,'movie','Movie','lib',None)
+            c=(3,33,0,None,'movie','Movie','lib',None)
+            self.assertTrue(module.merge_existing_versions(v,j,'a',a,'b',b))
+            self.assertTrue(module.merge_existing_versions(v,j,'a',a,'c',c))
+            self.assertEqual(v.execute("SELECT idFile,idMedia FROM videoversion ORDER BY idFile").fetchall(), [(11,1),(22,1),(33,1)])
+            self.assertEqual(j.execute("SELECT kodi_id,jellyfin_parent_id FROM jellyfin ORDER BY jellyfin_id").fetchall(), [(1,None),(1,'a'),(1,'a')])
+
+    def test_merge_preserves_movie_metadata(self):
+        import sqlite3
+        with sqlite3.connect(":memory:") as video, sqlite3.connect(":memory:") as jf:
+            v, j = video.cursor(), jf.cursor()
+            v.executescript("""
+                CREATE TABLE movie(idMovie INTEGER,idFile INTEGER,idSet INTEGER);
+                CREATE TABLE files(idFile INTEGER); CREATE TABLE videoversion(idFile INTEGER,idMedia INTEGER,media_type TEXT,itemType INTEGER);
+                CREATE TABLE tag_link(tag_id INTEGER,media_id INTEGER,media_type TEXT,UNIQUE(tag_id,media_type,media_id));
+                CREATE TABLE uniqueid(uniqueid_id INTEGER PRIMARY KEY,media_id INTEGER,media_type TEXT,value TEXT,type TEXT);
+                CREATE TABLE rating(rating_id INTEGER PRIMARY KEY,media_id INTEGER,media_type TEXT,rating_type TEXT,rating REAL,votes INTEGER);
+                CREATE TABLE art(art_id INTEGER PRIMARY KEY,media_id INTEGER,media_type TEXT,type TEXT,url TEXT);
+                INSERT INTO movie VALUES(1,11,NULL),(2,22,NULL); INSERT INTO files VALUES(11),(22);
+                INSERT INTO videoversion VALUES(11,1,'movie',1),(22,2,'movie',1);
+                INSERT INTO tag_link VALUES(7,2,'movie'); INSERT INTO uniqueid VALUES(NULL,2,'movie','tt2','imdb');
+                INSERT INTO rating VALUES(NULL,2,'movie','imdb',8.1,100); INSERT INTO art VALUES(NULL,2,'movie','poster','old-poster');
+                CREATE TRIGGER delete_movie AFTER DELETE ON movie BEGIN DELETE FROM tag_link WHERE media_id=OLD.idMovie AND media_type='movie'; DELETE FROM uniqueid WHERE media_id=OLD.idMovie AND media_type='movie'; DELETE FROM rating WHERE media_id=OLD.idMovie AND media_type='movie'; DELETE FROM art WHERE media_id=OLD.idMovie AND media_type='movie'; DELETE FROM videoversion WHERE idMedia=OLD.idMovie AND media_type='movie'; END;
+            """)
+            j.executescript("CREATE TABLE jellyfin(jellyfin_id TEXT,kodi_id INTEGER,media_type TEXT,jellyfin_parent_id TEXT,parent_id INTEGER); INSERT INTO jellyfin VALUES('a',1,'movie',NULL,NULL),('b',2,'movie',NULL,NULL);")
+            self.assertTrue(module.merge_existing_versions(v,j,'a',(1,11,0,None,'movie','Movie','lib',None),'b',(2,22,0,None,'movie','Movie','lib',None)))
+            self.assertEqual(v.execute("SELECT tag_id,media_id FROM tag_link").fetchall(), [(7,1)])
+            self.assertEqual(v.execute("SELECT media_id,type,value FROM uniqueid").fetchall(), [(1,'imdb','tt2')])
+            self.assertEqual(v.execute("SELECT media_id,rating_type,rating FROM rating").fetchall(), [(1,'imdb',8.1)])
+            self.assertEqual(v.execute("SELECT media_id,type,url FROM art").fetchall(), [(1,'poster','old-poster')])
+
     def test_merge_preserves_file_and_bookmark(self):
         import sqlite3
         with sqlite3.connect(":memory:") as video, sqlite3.connect(":memory:") as jf:
