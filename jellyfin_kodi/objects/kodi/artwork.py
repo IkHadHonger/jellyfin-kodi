@@ -19,7 +19,7 @@ class Artwork(object):
 
         self.cursor = cursor
 
-    def update(self, image_url, kodi_id, media, image):
+    def update(self, image_url, kodi_id, media, image, preserve=False):
         """Update artwork in the video database.
         Delete current entry before updating with the new one.
         """
@@ -41,11 +41,11 @@ class Artwork(object):
             LOG.debug("ADD to kodi_id %s art: %s", kodi_id, image_url)
             self.cursor.execute(QU.add_art, (kodi_id, media, image, image_url))
         else:
-            if url != image_url:
+            if url != image_url and not (preserve and url):
                 LOG.info("UPDATE to kodi_id %s art: %s", kodi_id, image_url)
                 self.cursor.execute(QU.update_art, (image_url, kodi_id, media, image))
 
-    def add(self, artwork, *args):
+    def add(self, artwork, *args, preserve=False):
         """Add all artworks."""
         KODI = {
             "Primary": ["thumb", "poster"],
@@ -62,22 +62,22 @@ class Artwork(object):
             if art == "Backdrop":
                 self.cursor.execute(QU.get_backdrops, args + ("fanart%",))
 
-                if len(self.cursor.fetchall()) > len(artwork["Backdrop"]):
+                if len(self.cursor.fetchall()) > len(artwork["Backdrop"]) and not preserve:
                     self.cursor.execute(QU.delete_backdrops, args + ("fanart_",))
 
                 for index, backdrop in enumerate(artwork["Backdrop"]):
 
                     if index:
-                        self.update(*(backdrop,) + args + ("%s%s" % ("fanart", index),))
+                        self.update(backdrop, *args, "fanart%d" % index, preserve=preserve)
                     else:
-                        self.update(*(backdrop,) + args + ("fanart",))
+                        self.update(backdrop, *args, "fanart", preserve=preserve)
 
             elif art == "Primary":
                 for kodi_image in KODI["Primary"]:
-                    self.update(*(artwork["Primary"],) + args + (kodi_image,))
+                    self.update(artwork["Primary"], *args, kodi_image, preserve=preserve)
 
             elif artwork.get(art):
-                self.update(*(artwork[art],) + args + (KODI[art],))
+                self.update(artwork[art], *args, KODI[art], preserve=preserve)
 
     def delete(self, *args):
         """Delete artwork from kodi database"""

@@ -53,6 +53,14 @@ class Movies(KodiDb):
 
         KodiDb.__init__(self, videodb.cursor)
 
+    def sync_playstate(self, obj, event=False):
+        self.add_playstate(*values(obj, QU.add_bookmark_obj),
+                           native=self.direct_path and self.versions_enabled(), event=event)
+
+    def sync_art(self, obj, key, media):
+        self.artwork.add(obj["Artwork"], obj[key], media,
+                         preserve=self.direct_path and self.versions_enabled())
+
     @stop
     @jellyfin_item
     def movie(self, item, e_item):
@@ -200,17 +208,17 @@ class Movies(KodiDb):
         self.add_tags(*values(obj, QU.add_tags_movie_obj))
         self.add_genres(*values(obj, QU.add_genres_movie_obj))
         self.add_studios(*values(obj, QU.add_studios_movie_obj))
-        self.add_playstate(*values(obj, QU.add_bookmark_obj))
+        self.sync_playstate(obj)
         self.add_people(*values(obj, QU.add_people_movie_obj))
         self.add_streams(*values(obj, QU.add_streams_obj))
-        self.artwork.add(obj["Artwork"], obj["MovieId"], "movie")
+        self.sync_art(obj, "MovieId", "movie")
         self.item_ids.append(obj["Id"])
         if self.versions_enabled():
             if obj["VersionLabel"]:
                 obj["VideoVersionItemType"] = self.itemtype
                 obj["VideoVersionTypeId"] = self.get_or_create_videoversiontype(obj["VersionLabel"], obj["SourceFilename"], explicit=True)
                 self.update_videoversion(*values(obj, QU.update_video_version_obj))
-            self.artwork.add(obj["Artwork"], obj["FileId"], "videoversion")
+            self.sync_art(obj, "FileId", "videoversion")
             self.current_file_ids = {obj["FileId"]}
             for tag in edition_tags(item, primary_source, obj):
                 self.get_tag(tag, obj["MovieId"], "movie")
@@ -348,6 +356,8 @@ class Movies(KodiDb):
             version["Resume"] = version_api.adjust_resume((version["Resume"] or 0) / 10000000.0)
             version["Runtime"] = round(float((version["Runtime"] or 0) / 10000000.0), 6)
             version["PlayCount"] = version_api.get_playcount(version["Played"], version["PlayCount"])
+            if self.direct_path and version.get("DatePlayed"):
+                version["DatePlayed"] = Local(version["DatePlayed"]).split(".")[0].replace("T", " ")
             version["Video"] = version_api.video_streams(version["Video"] or [], version["Container"])
             audio = version["Audio"] or []
             disc_audio = (
@@ -399,9 +409,9 @@ class Movies(KodiDb):
 
             self.update_file(*values(version, QU.update_file_obj))
             if version["FileId"] not in self.migrated_file_ids:
-                self.add_playstate(*values(version, QU.add_bookmark_obj))
+                self.sync_playstate(version)
             self.add_streams(*values(version, QU.add_streams_obj))
-            self.artwork.add(version["Artwork"], version["FileId"], "videoversion")
+            self.sync_art(version, "FileId", "videoversion")
         return complete
 
     def cleanup_versions(self, obj):
@@ -670,7 +680,7 @@ class Movies(KodiDb):
             self.remove_tag(*values(obj, QU.delete_tag_movie_obj))
 
         LOG.debug("New resume point %s: %s", obj["Id"], obj["Resume"])
-        self.add_playstate(*values(obj, QU.add_bookmark_obj))
+        self.sync_playstate(obj, event=True)
         self.jellyfin_db.update_reference(*values(obj, QUEM.update_reference_obj))
         LOG.debug(
             "USERDATA movie [%s/%s] %s: %s",

@@ -3,6 +3,7 @@
 ##################################################################################################
 
 from ...helper import values, LazyLogger, kodi_version
+from ..native_sync import native_playstate
 
 from . import artwork
 from . import queries as QU
@@ -287,11 +288,18 @@ class Kodi(object):
     def add_stream_sub(self, *args):
         self.cursor.execute(QU.add_stream_sub, args)
 
-    def add_playstate(self, file_id, playcount, date_played, resume, *args):
+    def add_playstate(self, file_id, playcount, date_played, resume, *args, native=False, event=False):
         """Delete the existing resume point.
         Set the watched count.
         """
-        self.cursor.execute(QU.delete_bookmark, (file_id,))
+        query = QU.delete_bookmark
+        if native:
+            state = native_playstate(self.cursor, file_id, playcount, date_played, resume, event)
+            if state is None:
+                return
+            playcount, date_played, resume = state
+            query = "DELETE FROM bookmark WHERE idFile=? AND type=1"
+        self.cursor.execute(query, (file_id,))
         self.set_playcount(playcount, date_played, file_id)
 
         if resume:
