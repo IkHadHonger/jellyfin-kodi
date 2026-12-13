@@ -329,7 +329,9 @@ class Movies(KodiDb):
             version_api = api.API(jfitem, API.server)
             version = self.objects.map(jfitem, "Movie")
             version["MovieId"] = obj["MovieId"]
-            version["LibraryId"] = obj["LibraryId"]
+            previous = self.jellyfin_db.get_item_by_id(version["Id"])
+            version["LibraryId"] = (previous[6] if previous and previous[0] == obj["MovieId"]
+                                    and previous[6] else obj["LibraryId"])
             version["JellyfinParentId"] = obj["Id"]
 
             # Version specific metadata
@@ -401,7 +403,7 @@ class Movies(KodiDb):
                 self.jellyfin_db.cursor.execute(QUEM.get_item, (item_id,))
                 reference = self.jellyfin_db.cursor.fetchone()
                 if reference and reference[7] == obj["Id"]:
-                    if settings("autoGroupVersions") == "true":
+                    if reference[6] != obj["LibraryId"] or settings("autoGroupVersions") == "true":
                         continue
                     self.delete_video_version(file_id, type_id)
                     self.jellyfin_db.remove_item(item_id)
@@ -681,8 +683,11 @@ class Movies(KodiDb):
 
         if obj["Media"] == "movie" and self.has_video_versions():
             # Never delete the shared movie on removal of a grouped secondary.
-            self.jellyfin_db.cursor.execute("SELECT jellyfin_id FROM jellyfin WHERE kodi_id = ? AND media_type = ? AND jellyfin_id != ?", (obj["KodiId"], "movie", item_id))
+            self.jellyfin_db.cursor.execute("SELECT jellyfin_id,media_folder FROM jellyfin WHERE kodi_id = ? AND media_type = ? AND jellyfin_id != ?", (obj["KodiId"], "movie", item_id))
             siblings = self.jellyfin_db.cursor.fetchall()
+            if any(row[1] != e_item[6] for row in siblings):
+                LOG.warning("Deferring removal of shared cross-library edition %s", item_id)
+                return
             if siblings and self.check_movie_file_primary(obj["KodiId"], obj["FileId"]):
                 LOG.warning("Deferring shared movie deletion for %s; other references remain", item_id)
                 self.jellyfin_db.remove_item(item_id)

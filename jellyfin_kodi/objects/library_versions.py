@@ -1,0 +1,164 @@
+"""Reconcile mapped native editions after a movie library scan."""
+from collections import defaultdict
+from urllib.parse import unquote
+
+from .version_grouping import IdentityIndex, provider_ids, _preserve_movie_metadata
+from .version_names import distinct_label, version_label
+
+
+def same_disc(video, old_file, old_path, path):
+    if video.execute("SELECT idFile FROM files WHERE idFile=?", (old_file,)).fetchone():
+        return False
+    old = video.execute("SELECT strPath FROM path WHERE idPath=?", (old_path,)).fetchone()
+    if not old or not old[0] or not path.startswith("bluray://"):
+        return False
+    disc, _, playlist = path[9:].partition("/BDMV/PLAYLIST/")
+    return (unquote(disc).rstrip("/") + "/BDMV/" == old[0]
+            and playlist.lower().endswith(".mpls") and playlist[:-5].isdigit())
+
+
+def reconcile(video, jf, library, report):
+    refs = defaultdict(list)
+    for row in jf.execute("""SELECT kodi_id,jellyfin_id,kodi_fileid,kodi_pathid,
+                             media_folder,parent_id,jellyfin_parent_id FROM jellyfin
+                             WHERE media_type='movie' AND jellyfin_type='Movie'""").fetchall():
+        refs[row[0]].append(row)
+    providers = defaultdict(dict)
+    ambiguous = set()
+    for mid, key, value in video.execute("""SELECT media_id,type,value FROM uniqueid
+                                           WHERE media_type='movie'""").fetchall():
+        for k, val in provider_ids({'ProviderIds': {key: value}}).items():
+            if providers[mid].setdefault(k, val) != val:
+                ambiguous.add(mid)
+    items = {}
+    for mid, fid, title, year, collection, rating, path in video.execute("""
+            SELECT m.idMovie,m.idFile,m.c00,m.c07,m.idSet,m.userrating,p.strPath||f.strFilename
+            FROM movie m JOIN files f ON f.idFile=m.idFile JOIN path p ON p.idPath=f.idPath
+            ORDER BY m.idMovie""").fetchall():
+        if mid in refs and providers[mid]:
+            items[mid] = dict(Id=mid, Type='Movie', Path=path, ProductionYear=year,
+                              ProviderIds=providers[mid], title=(title or '').strip().casefold(),
+                              fid=fid, collection=collection, rating=rating)
+    index = IdentityIndex(items.values())
+    merged = []
+    for mid in items:
+        group = index.get(mid)
+        if not group or group[0]['Id'] != mid:
+            continue
+        members = [r for item in group for r in refs[item['Id']]]
+        folders = {r[4] for r in members}
+        if library not in folders or not all(folders):
+            continue
+        if len(folders) == 1 and len(members) == len(group):
+            continue
+        if (any(i['Id'] in ambiguous for i in group)
+                or len({i['title'] for i in group}) != 1 or not group[0]['title']
+                or not all(str(i['ProductionYear'] or '').isdigit() for i in group)):
+            continue
+        try:
+            if _merge(video, jf, group, refs, members):
+                merged.append(tuple(i['Id'] for i in group))
+        except Exception as exc:
+            report(mid, str(exc))
+    return merged
+
+
+def _merge(v, j, group, refs, members):
+    collections = {x for x in [i['collection'] for i in group] + [r[5] for r in members]
+                   if x not in (None, 0, -1)}
+    ratings = {i['rating'] for i in group if i['rating']}
+    if len(collections) > 1 or len(ratings) > 1:
+        return False
+    collection = next(iter(collections), None)
+    if collection and not v.execute("SELECT idSet FROM sets WHERE idSet=?", (collection,)).fetchone():
+        return False
+    assets = []
+    paths = set()
+    for item in group:
+        mid = item['Id']
+        rows = v.execute("""SELECT a.idFile,f.idPath,p.strPath||f.strFilename,a.itemType,a.idType,t.name
+                            FROM videoversion a LEFT JOIN files f ON f.idFile=a.idFile
+                            LEFT JOIN path p ON p.idPath=f.idPath LEFT JOIN videoversiontype t ON t.id=a.idType
+                            WHERE a.media_type='movie' AND a.idMedia=? ORDER BY a.idFile""", (mid,)).fetchall()
+        if len(rows) != len(refs[mid]) or not any(r[0] == item['fid'] for r in rows):
+            return False
+        for fid, pid, path, kind, typ, name in rows:
+            if kind != 1 or not path or path in paths or not name or 'bonus disc' in name.lower():
+                return False
+            paths.add(path)
+            matches = [r for r in refs[mid] if r[2] == fid and r[3] == pid]
+            if not matches and len(rows) == 1:
+                r = refs[mid][0]
+                if same_disc(v, r[2], r[3], path):
+                    matches = [r]
+            if len(matches) != 1:
+                return False
+            ref = matches[0]
+            if fid == item['fid']:
+                if j.execute("SELECT jellyfin_id FROM jellyfin WHERE jellyfin_id=? AND media_type='movie'",
+                             (ref[6],)).fetchone():
+                    return False
+                item['primary'] = ref[1]
+            if j.execute("""SELECT jellyfin_id FROM jellyfin WHERE kodi_fileid=? AND jellyfin_id<>?
+                            AND media_type IN ('movie','episode','musicvideo')""", (fid, ref[1])).fetchone():
+                return False
+            assets.append((mid, fid, pid, path, typ, name, ref))
+        if any(r[1] != item['primary'] and r[6] != item['primary'] for r in refs[mid]):
+            return False
+
+    target = group[0]['Id']
+    primary = group[0]['primary']
+    used = {a[5] for a in assets if a[4] != 40400}
+    for db in (v, j):
+        if not db.connection.in_transaction:
+            db.execute("BEGIN")
+        db.execute("SAVEPOINT library_versions")
+    try:
+        for mid, fid, pid, path, typ, name, ref in assets:
+            if typ == 40400:
+                video = v.execute("""SELECT iVideoWidth,iVideoHeight,strHdrType,strHdrDetail
+                                     FROM streamdetails WHERE idFile=? AND iStreamType=0
+                                     ORDER BY iVideoWidth DESC LIMIT 1""", (fid,)).fetchone()
+                audio = v.execute("SELECT strAudioCodec,iAudioChannels FROM streamdetails WHERE idFile=? AND iStreamType=1", (fid,)).fetchall()
+                obj = {'Video': [dict(zip(('width','height','hdrtype','hdrdetail'), video))] if video else [],
+                       'Audio': [dict(codec=c, channels=n) for c,n in audio]}
+                label = version_label({'Path': unquote(path)}, {}, obj)
+                if path.lower().endswith('.mpls'):
+                    label = label.replace('BDMV', 'Blu-ray - MPLS')
+                if 'Bonus Disc' in label:
+                    raise ValueError('Bonus disc')
+                label = distinct_label(label, ref[1], used)
+                row = v.execute("SELECT id FROM videoversiontype WHERE name=? AND itemType=1", (label,)).fetchone()
+                typ = row[0] if row else v.execute("INSERT INTO videoversiontype(name,owner,itemType) VALUES(?,1,1)", (label,)).lastrowid
+            v.execute("UPDATE videoversion SET idMedia=?,idType=? WHERE idMedia=? AND idFile=?", (target,typ,mid,fid))
+            if v.rowcount != 1:
+                raise ValueError('Version move failed')
+            j.execute("""UPDATE jellyfin SET kodi_id=?,kodi_fileid=?,kodi_pathid=?,parent_id=?,jellyfin_parent_id=?
+                         WHERE jellyfin_id=? AND kodi_id=? AND media_type='movie'""",
+                      (target,fid,pid,collection,ref[6] if ref[1] == primary else primary,ref[1],mid))
+            if j.rowcount != 1:
+                raise ValueError('Mapping move failed')
+            if mid != target and fid == next(i['fid'] for i in group if i['Id']==mid):
+                v.execute("""INSERT INTO art(media_id,media_type,type,url)
+                             SELECT ?,'videoversion',a.type,a.url FROM art a WHERE a.media_id=? AND a.media_type='movie'
+                             AND NOT EXISTS (SELECT 1 FROM art b WHERE b.media_type='videoversion' AND b.media_id=? AND b.type=a.type)""",
+                          (fid,mid,fid))
+        v.execute("UPDATE movie SET idSet=?,userrating=COALESCE(?,userrating) WHERE idMovie=?",
+                  (collection,next(iter(ratings),None),target))
+        for item in group[1:]:
+            old = item['Id']
+            _preserve_movie_metadata(v,target,old)
+            v.execute("DELETE FROM movie WHERE idMovie=? AND idFile=?", (old,item['fid']))
+            if v.rowcount != 1:
+                raise ValueError('Movie changed')
+        if {r[0] for r in v.execute("""SELECT a.idFile FROM videoversion a JOIN files f ON f.idFile=a.idFile
+                                      WHERE idMedia=? AND media_type='movie'""", (target,)).fetchall()} != {a[1] for a in assets}:
+            raise ValueError('Missing version')
+    except Exception:
+        for db in (v,j):
+            db.execute("ROLLBACK TO library_versions")
+        raise
+    finally:
+        for db in (v,j):
+            db.execute("RELEASE library_versions")
+    return True

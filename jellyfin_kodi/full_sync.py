@@ -10,6 +10,7 @@ import xbmc
 from . import downloader as server
 from .objects import Movies, TVShows, MusicVideos, Music
 from .objects.version_grouping import repair_orphan_versions
+from .objects.library_versions import reconcile
 from .database import Database, get_sync, save_sync, jellyfin_db
 from .helper import translate, settings, window, progress, dialog, LazyLogger, xmls
 from .helper.utils import get_screensaver, set_screensaver
@@ -355,6 +356,9 @@ class FullSync(object):
             if (self.direct_path and obj.versions_enabled()
                     and settings("autoGroupVersions") == "true"
                     and settings("mergeExistingVersions") == "true"):
+                groups = reconcile(videodb.cursor, jellyfindb.cursor, library["Id"],
+                                   lambda mid, reason: LOG.warning("Version group %s: %s", mid, reason))
+                LOG.info("Reconciled native movie groups: %s", groups)
                 LOG.info("Starting orphan movie repair for library %s", library["Id"])
                 repairs = repair_orphan_versions(
                     videodb.cursor, jellyfindb.cursor, library["Id"],
