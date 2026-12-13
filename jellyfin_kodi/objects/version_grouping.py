@@ -70,3 +70,54 @@ def source_for_item(item):
     return dict(source, Id=item["Id"], Path=item["Path"],
                 Name=source.get("Name") or item.get("Name") or "",
                 VideoType=item.get("VideoType"))
+
+class IdentityIndex:
+    """One local index per library snapshot, with ambiguous groups excluded."""
+    def __init__(self, items):
+        buckets = {}
+        for item in items:
+            if eligible(item):
+                for key in provider_ids(item).items():
+                    buckets.setdefault(key, []).append(item)
+        self.groups = {}
+        visited = set()
+        for bucket in buckets.values():
+            if len(bucket) < 2:
+                continue
+            for item in bucket:
+                if item["Id"] in visited:
+                    continue
+                component = {}
+                pending = [item]
+                while pending:
+                    candidate = pending.pop()
+                    if candidate["Id"] in component:
+                        continue
+                    component[candidate["Id"]] = candidate
+                    for key in provider_ids(candidate).items():
+                        pending.extend(buckets.get(key, ()))
+                visited.update(component)
+                group = sorted(component.values(), key=lambda candidate: candidate["Id"])
+                if len(group) > 1 and all(matching_identity(a, b) for i, a in enumerate(group) for b in group[i + 1:]):
+                    for candidate in group:
+                        self.groups[candidate["Id"]] = group
+
+    def get(self, item_id):
+        return self.groups.get(item_id, [])
+
+
+def valid_reference(cursor, reference):
+    """A missing movie or missing referenced file is not a live mapping."""
+    if not reference:
+        return False
+    cursor.execute("SELECT idFile FROM movie WHERE idMovie = ?", (reference[0],))
+    row = cursor.fetchone()
+    if not row:
+        return False
+    cursor.execute("SELECT 1 FROM files WHERE idFile = ?", (reference[1],))
+    if cursor.fetchone() is None:
+        return False
+    if row[0] == reference[1]:
+        return True
+    cursor.execute("SELECT 1 FROM videoversion WHERE idMedia = ? AND idFile = ? AND media_type = 'movie'", (reference[0], reference[1]))
+    return cursor.fetchone() is not None

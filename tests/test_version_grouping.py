@@ -47,3 +47,29 @@ class IdentityGroupingTests(unittest.TestCase):
         b = movie("b", {"Tmdb": "123"})
         self.assertEqual(len(module.choose_group([a, b], "b")), 2)
         self.assertEqual(module.choose_group([a, b], "c"), [])
+
+    def test_index_rejects_conflicting_component(self):
+        a = movie("a", {"Tmdb": "123"})
+        b = movie("b", {"Tmdb": "123", "Imdb": "tt123"})
+        c = movie("c", {"Tmdb": "123", "Imdb": "tt456"})
+        self.assertEqual(module.IdentityIndex([a, b, c]).get("a"), [])
+
+    def test_index_reuses_group(self):
+        a = movie("a", {"Tmdb": "123"})
+        b = movie("b", {"Tmdb": "123"})
+        index = module.IdentityIndex([a, b])
+        self.assertIs(index.get("a"), index.get("b"))
+
+    def test_stale_reference(self):
+        import sqlite3
+        with sqlite3.connect(":memory:") as db:
+            cursor = db.cursor()
+            cursor.executescript("CREATE TABLE movie(idMovie INTEGER, idFile INTEGER); CREATE TABLE files(idFile INTEGER); CREATE TABLE videoversion(idMedia INTEGER,idFile INTEGER,media_type TEXT);")
+            self.assertFalse(module.valid_reference(cursor, (7, 9)))
+            cursor.execute("INSERT INTO movie VALUES (7, 8)")
+            cursor.execute("INSERT INTO files VALUES (8)")
+            self.assertFalse(module.valid_reference(cursor, (7, 9)))
+            self.assertTrue(module.valid_reference(cursor, (7, 8)))
+            cursor.execute("INSERT INTO files VALUES (9)")
+            cursor.execute("INSERT INTO videoversion VALUES (7, 9, 'movie')")
+            self.assertTrue(module.valid_reference(cursor, (7, 9)))

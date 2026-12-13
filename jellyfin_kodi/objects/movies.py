@@ -23,7 +23,7 @@ from ..helper.exceptions import PathValidationException
 
 from .obj import Objects
 from .version_names import version_label, distinct_label
-from .version_grouping import provider_ids, eligible, choose_group, source_for_item
+from .version_grouping import eligible, source_for_item, IdentityIndex, valid_reference
 from .ratings import collect_bluray_audio, collect_source_ratings, sync_source_ratings, nfo_candidates, read_adjacent_nfos
 from .kodi import Movies as KodiDb, queries as QU
 
@@ -47,6 +47,7 @@ class Movies(KodiDb):
         self.objects = Objects()
         self.item_ids = []
         self.library = library
+        self.identity_indexes = {}
 
         KodiDb.__init__(self, videodb.cursor)
 
@@ -56,6 +57,11 @@ class Movies(KodiDb):
         """If item does not exist, entry will be added.
         If item exists, entry will be updated.
         """
+        if self.versions_enabled() and e_item and not valid_reference(self.cursor, e_item):
+            # Do not reuse stale Kodi IDs: another movie may have acquired them.
+            LOG.info("Discarding stale mapping for %s", item["Id"])
+            self.jellyfin_db.remove_item(item["Id"])
+            e_item = None
         if self.direct_path and self.versions_enabled() and settings("autoGroupVersions") == "true":
             item, skip = self.auto_group_item(item, e_item)
             if skip:
@@ -198,35 +204,39 @@ class Movies(KodiDb):
         return not update
 
     def auto_group_item(self, item, reference):
-        """Read-only server lookup; do not merge existing independent Kodi movie rows."""
+        """Use a single library snapshot per worker; preserve existing live entries."""
         if not eligible(item):
             return item, False
-        if reference and reference[7] and not self.check_movie_file_primary(reference[0], reference[1]):
+        if reference and reference[7] and valid_reference(self.cursor, reference) and not self.check_movie_file_primary(reference[0], reference[1]):
             return item, True
         if len(item.get("MediaSources") or []) > 1:
             return item, False
         library_id = reference[6] if reference else (self.library or find_library(self.server, item)).get("Id")
         if not library_id:
             return item, False
-        candidates = {item["Id"]: item}
-        try:
-            for provider, value in provider_ids(item).items():
-                response = self.server.jellyfin.get_movie_identity_candidates(library_id, provider + "." + value)
-                if not isinstance(response, dict) or not isinstance(response.get("Items"), list):
-                    return item, False
-                if response.get("TotalRecordCount", len(response["Items"])) > len(response["Items"]):
-                    return item, False
-                for candidate in response["Items"]:
-                    if isinstance(candidate, dict) and candidate.get("Id"):
-                        candidates[candidate["Id"]] = candidate
-        except Exception as error:
-            LOG.warning("Identity lookup failed; preserving existing movies: %s", error)
-            return item, False
-        candidates[item["Id"]] = item
-        group = choose_group(candidates.values(), item["Id"])
+        if library_id not in self.identity_indexes:
+            try:
+                snapshot = {}
+                expected = None
+                for page in server.get_items(library_id, "Movie", False):
+                    expected = page.get("TotalRecordCount")
+                    for candidate in page.get("Items", []):
+                        if isinstance(candidate, dict) and candidate.get("Id"):
+                            snapshot[candidate["Id"]] = candidate
+                self.identity_indexes[library_id] = (
+                    IdentityIndex(snapshot.values()) if expected is not None and len(snapshot) == expected else IdentityIndex([])
+                )
+            except Exception as error:
+                LOG.warning("Identity index failed; preserving existing movies: %s", error)
+                self.identity_indexes[library_id] = IdentityIndex([])
+        group = self.identity_indexes[library_id].get(item["Id"])
         if not group or any(len(candidate.get("MediaSources") or []) > 1 for candidate in group):
             return item, False
-        references = {candidate["Id"]: self.jellyfin_db.get_item_by_id(candidate["Id"]) for candidate in group}
+        references = {}
+        for candidate in group:
+            candidate_id = candidate["Id"]
+            row = self.jellyfin_db.get_item_by_id(candidate_id)
+            references[candidate_id] = row if valid_reference(self.cursor, row) else None
         existing = {row[0] for row in references.values() if row is not None}
         if len(existing) > 1:
             LOG.info("Auto grouping deferred: separate existing Kodi entries for %s", item["Id"])
@@ -238,7 +248,7 @@ class Movies(KodiDb):
                 return item, False
             self.movie(primary)
             mapped = self.jellyfin_db.get_item_by_id(item["Id"])
-            return item, bool(mapped and mapped[7] == primary["Id"])
+            return item, bool(mapped and mapped[7] == primary["Id"] and valid_reference(self.cursor, mapped))
         merged = dict(item)
         merged["MediaSources"] = [source_for_item(candidate) for candidate in group]
         return merged, False

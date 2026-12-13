@@ -313,6 +313,7 @@ class FullSync(object):
     def movies(self, library, dialog):
         """Process movies from a single library."""
         processed_ids = []
+        identity_indexes = {}
 
         for items in server.get_items(
             library["Id"], "Movie", False, self.sync["RestorePoint"].get("params")
@@ -323,6 +324,7 @@ class FullSync(object):
                     self.server, jellyfindb, videodb, self.direct_path, library
                 )
 
+                obj.identity_indexes = identity_indexes
                 self.sync["RestorePoint"] = items["RestorePoint"]
                 start_index = items["RestorePoint"]["params"]["StartIndex"]
 

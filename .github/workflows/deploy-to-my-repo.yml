@@ -134,7 +134,7 @@ jobs:
         run: |
           ADDON_ID="plugin.video.jellyfin"
           ZIP_NAME="${{ steps.package.outputs.zip_name }}"
-          DEST="repo-silvo/piers/${ADDON_ID}"
+          DEST="repo-silvo/piers-testing/${ADDON_ID}"
 
           mkdir -p "${DEST}/resources"
 
@@ -153,7 +153,7 @@ jobs:
       - name: Generate repository metadata
         run: |
           cd repo-silvo
-          python3 _repo_generator.py
+          python3 _repo_generator.py piers-testing
 
       - name: Commit and push repository
         run: |
@@ -179,5 +179,5 @@ jobs:
           echo "- Upstream: ${{ steps.metadata.outputs.upstream_version }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Version: ${{ steps.metadata.outputs.addon_version }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- ZIP: ${{ steps.package.outputs.zip_name }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Target: repository.silvo / cube-custom / piers" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Target: repository.silvo / cube-custom / piers-testing" >> "$GITHUB_STEP_SUMMARY"
           echo "- Experimental native video versions (PR #1110); Kodi runtime testing pending" >> "$GITHUB_STEP_SUMMARY"
