@@ -199,3 +199,72 @@ def merge_existing_versions(video, jf, primary_id, primary_ref, secondary_id, se
     video.execute("RELEASE merge_versions")
     jf.execute("RELEASE merge_versions")
     return True
+
+def repair_orphan_versions(video, jf, library_id):
+    """Remove only unreferenced duplicate posters with an identical mapped file.
+
+    Keep both file rows and all file-level state. Conflicting state, identities,
+    collection memberships, additional versions, or ambiguous targets block repair.
+    """
+    jf.execute("SELECT kodi_id,kodi_fileid FROM jellyfin WHERE media_type='movie' AND media_folder=?", (library_id,))
+    mapped = set(jf.fetchall())
+    jf.execute("SELECT kodi_id,kodi_fileid FROM jellyfin")
+    all_refs = jf.fetchall()
+    referenced_movies = {row[0] for row in all_refs}
+    referenced_files = {row[1] for row in all_refs}
+    video.execute("""SELECT m.idMovie,m.idFile,m.idSet,f.playCount,f.lastPlayed,p.strPath,f.strFilename
+                     FROM movie m JOIN files f ON f.idFile=m.idFile JOIN path p ON p.idPath=f.idPath""")
+    candidates = video.fetchall()
+    def ids(mid):
+        video.execute("SELECT type,value FROM uniqueid WHERE media_type='movie' AND media_id=?", (mid,))
+        return provider_ids({"ProviderIds":dict(video.fetchall())})
+    def state(fid):
+        video.execute("SELECT timeInSeconds,totalTimeInSeconds,player,type FROM bookmark WHERE idFile=? ORDER BY type,timeInSeconds,totalTimeInSeconds,player", (fid,))
+        return video.fetchall()
+    repaired = []
+    for old, fid, collection, count, played, path, filename in candidates:
+        if old in referenced_movies or fid in referenced_files or not path or not filename:
+            continue
+        video.execute("SELECT idFile,itemType FROM videoversion WHERE idMedia=? AND media_type='movie'", (old,))
+        versions = video.fetchall()
+        if len(versions)!=1 or versions[0] != (fid,1):
+            continue
+        video.execute("""SELECT v.idMedia,v.idFile,m.idSet,f.playCount,f.lastPlayed
+                         FROM videoversion v JOIN movie m ON m.idMovie=v.idMedia
+                         JOIN files f ON f.idFile=v.idFile JOIN path p ON p.idPath=f.idPath
+                         WHERE v.media_type='movie' AND v.itemType=1 AND p.strPath=? AND f.strFilename=? AND v.idMedia<>?""",
+                      (path,filename,old))
+        matches = video.fetchall()
+        if len(matches)!=1:
+            continue
+        target, target_file, target_set, target_count, target_played = matches[0]
+        if (target,target_file) not in mapped or target_file==fid or collection!=target_set:
+            continue
+        a,b = ids(old),ids(target)
+        shared = a.keys() & b.keys()
+        if not shared or any(a[k]!=b[k] for k in shared):
+            continue
+        if (count or 0,played)!=(target_count or 0,target_played) or state(fid)!=state(target_file):
+            continue
+        video.execute("SAVEPOINT repair_orphan")
+        try:
+            video.execute("DELETE FROM movie WHERE idMovie=? AND idFile=?", (old,fid))
+            if video.rowcount!=1:
+                raise RuntimeError("Orphan movie removal failed")
+            video.execute("DELETE FROM videoversion WHERE idMedia=? AND idFile=? AND media_type='movie'", (old,fid))
+            video.execute("SELECT idSet FROM movie WHERE idMovie=?", (target,))
+            if video.fetchone()!=(target_set,):
+                raise RuntimeError("Target movie changed")
+            video.execute("SELECT 1 FROM videoversion WHERE idMedia=? AND idFile=? AND media_type='movie'", (target,target_file))
+            if not video.fetchone():
+                raise RuntimeError("Target version lost")
+            video.execute("SELECT COUNT(*) FROM files WHERE idFile IN (?,?)", (fid,target_file))
+            if video.fetchone()!=(2,):
+                raise RuntimeError("File row lost")
+        except Exception:
+            video.execute("ROLLBACK TO repair_orphan")
+            video.execute("RELEASE repair_orphan")
+            raise
+        video.execute("RELEASE repair_orphan")
+        repaired.append((old,target))
+    return repaired

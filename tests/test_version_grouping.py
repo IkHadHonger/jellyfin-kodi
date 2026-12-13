@@ -107,3 +107,36 @@ class IdentityGroupingTests(unittest.TestCase):
                     self.assertEqual(v.execute("SELECT * FROM bookmark").fetchall(), [(22,123.0)])
                 else:
                     self.assertEqual(v.execute("SELECT COUNT(*) FROM movie").fetchone(), (3,))
+
+    def test_orphan_duplicate_repair(self):
+        import sqlite3
+        for conflict in (None, "identity", "resume", "collection", "reference", "path", "extra"):
+            with self.subTest(conflict=conflict), sqlite3.connect(":memory:") as video, sqlite3.connect(":memory:") as jf:
+                v,j=video.cursor(),jf.cursor()
+                v.executescript("""
+                    CREATE TABLE movie(idMovie INTEGER,idFile INTEGER,idSet INTEGER);
+                    CREATE TABLE files(idFile INTEGER,idPath INTEGER,strFilename TEXT,playCount INTEGER,lastPlayed TEXT);
+                    CREATE TABLE path(idPath INTEGER,strPath TEXT);
+                    CREATE TABLE videoversion(idFile INTEGER,idMedia INTEGER,media_type TEXT,itemType INTEGER);
+                    CREATE TABLE uniqueid(media_id INTEGER,media_type TEXT,type TEXT,value TEXT);
+                    CREATE TABLE bookmark(idFile INTEGER,timeInSeconds REAL,totalTimeInSeconds REAL,player TEXT,type INTEGER);
+                    INSERT INTO movie VALUES (230,230,17),(669,5056,17);
+                    INSERT INTO path VALUES (1,'nfs://movies/remux/'),(2,'nfs://movies/disc/BDMV/'),(3,'nfs://movies/disc/BDMV/');
+                    INSERT INTO files VALUES (230,1,'film.mkv',4,'2026-08-16'),(5056,2,'index.bdmv',NULL,'2026-12-09'),(5133,3,'index.bdmv',NULL,'2026-12-09');
+                    INSERT INTO videoversion VALUES (230,230,'movie',1),(5133,230,'movie',1),(5056,669,'movie',1);
+                    INSERT INTO uniqueid VALUES (230,'movie','imdb','tt9218128'),(669,'movie','imdb','tt9218128');
+                    CREATE TRIGGER delete_movie AFTER DELETE ON movie BEGIN DELETE FROM videoversion WHERE idMedia=OLD.idMovie AND idFile=OLD.idFile AND media_type='movie'; END;
+                """)
+                j.executescript("CREATE TABLE jellyfin(kodi_id INTEGER,kodi_fileid INTEGER,media_type TEXT,media_folder TEXT); INSERT INTO jellyfin VALUES (230,230,'movie','lib'),(230,5133,'movie','lib');")
+                if conflict=="identity": v.execute("UPDATE uniqueid SET value='tt123' WHERE media_id=669")
+                if conflict=="resume": v.execute("INSERT INTO bookmark VALUES (5056,123,500,'VideoPlayer',1)")
+                if conflict=="collection": v.execute("UPDATE movie SET idSet=18 WHERE idMovie=669")
+                if conflict=="reference": j.execute("INSERT INTO jellyfin VALUES (669,5056,'movie','lib')")
+                if conflict=="path": v.execute("UPDATE path SET strPath='nfs://other/' WHERE idPath=2")
+                if conflict=="extra": v.execute("INSERT INTO videoversion VALUES (999,669,'movie',2)")
+                self.assertEqual(module.repair_orphan_versions(v,j,'lib'), [] if conflict else [(669,230)])
+                self.assertEqual(v.execute("SELECT COUNT(*) FROM files").fetchone(),(3,))
+                self.assertEqual(v.execute("SELECT COUNT(*) FROM movie").fetchone(),(2 if conflict else 1,))
+                if not conflict:
+                    self.assertEqual(module.repair_orphan_versions(v,j,'lib'),[])
+                    self.assertEqual(v.execute("SELECT idFile FROM videoversion ORDER BY idFile").fetchall(),[(230,),(5133,)])

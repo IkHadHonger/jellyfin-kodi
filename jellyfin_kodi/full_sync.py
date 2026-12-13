@@ -9,6 +9,7 @@ import xbmc
 
 from . import downloader as server
 from .objects import Movies, TVShows, MusicVideos, Music
+from .objects.version_grouping import repair_orphan_versions
 from .database import Database, get_sync, save_sync, jellyfin_db
 from .helper import translate, settings, window, progress, dialog, LazyLogger, xmls
 from .helper.utils import get_screensaver, set_screensaver
@@ -350,6 +351,12 @@ class FullSync(object):
 
             if self.update_library:
                 self.movies_compare(library, obj, jellyfindb)
+
+            if (self.direct_path and obj.versions_enabled()
+                    and settings("autoGroupVersions") == "true"
+                    and settings("mergeExistingVersions") == "true"):
+                for old, target in repair_orphan_versions(videodb.cursor, jellyfindb.cursor, library["Id"]):
+                    LOG.info("Repaired orphan movie %s; retained mapped movie %s", old, target)
 
     def movies_compare(self, library, obj, jellyfinydb):
         """Compare entries from library to what's in the jellyfindb. Remove surplus"""
