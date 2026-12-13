@@ -23,7 +23,7 @@ from ..helper.exceptions import PathValidationException
 
 from .obj import Objects
 from .version_names import version_label, distinct_label
-from .version_grouping import eligible, source_for_item, IdentityIndex, valid_reference
+from .version_grouping import eligible, source_for_item, IdentityIndex, valid_reference, merge_existing_versions
 from .ratings import collect_bluray_audio, collect_source_ratings, sync_source_ratings, nfo_candidates, read_adjacent_nfos
 from .kodi import Movies as KodiDb, queries as QU
 
@@ -48,6 +48,7 @@ class Movies(KodiDb):
         self.item_ids = []
         self.library = library
         self.identity_indexes = {}
+        self.migrated_file_ids = set()
 
         KodiDb.__init__(self, videodb.cursor)
 
@@ -239,8 +240,23 @@ class Movies(KodiDb):
             references[candidate_id] = row if valid_reference(self.cursor, row) else None
         existing = {row[0] for row in references.values() if row is not None}
         if len(existing) > 1:
-            LOG.info("Auto grouping deferred: separate existing Kodi entries for %s", item["Id"])
-            return item, False
+            if settings("mergeExistingVersions") != "true" or len(group) != 2 or len(existing) != 2:
+                return item, False
+            primary, secondary = sorted(group, key=lambda candidate: references[candidate["Id"]][0])
+            primary_ref, secondary_ref = references[primary["Id"]], references[secondary["Id"]]
+            try:
+                if not merge_existing_versions(self.cursor, self.jellyfin_db.cursor,
+                                               primary["Id"], primary_ref, secondary["Id"], secondary_ref):
+                    return item, False
+            except Exception as error:
+                LOG.warning("Existing version migration rolled back: %s", error)
+                return item, False
+            self.migrated_file_ids.add(secondary_ref[1])
+            LOG.info("Merged standalone movie versions %s and %s", primary["Id"], secondary["Id"])
+            if item["Id"] != primary["Id"]:
+                self.movie(primary)
+                return item, True
+            references[secondary["Id"]] = self.jellyfin_db.get_item_by_id(secondary["Id"])
         primary = next((candidate for candidate in group if references[candidate["Id"]] and
                         self.check_movie_file_primary(references[candidate["Id"]][0], references[candidate["Id"]][1])), item)
         if primary["Id"] != item["Id"]:
@@ -261,8 +277,12 @@ class Movies(KodiDb):
             candidates = nfo_candidates(path, "movie", True, bluray=bluray)
             for root in read_adjacent_nfos(item, "movie", candidates):
                 edition = root.findtext("edition") or root.findtext("version")
+                disc = root.findtext("discnumber") or root.findtext("disc")
                 if edition:
                     obj["VersionEdition"] = edition.strip()
+                if disc:
+                    obj["VersionDiscNumber"] = disc.strip()
+                if edition or disc:
                     break
         return distinct_label(version_label(item, source, obj), obj["Id"], self.used_version_labels, source, obj)
 
@@ -337,7 +357,8 @@ class Movies(KodiDb):
             self.item_ids.append(version["Id"])
 
             self.update_file(*values(version, QU.update_file_obj))
-            self.add_playstate(*values(version, QU.add_bookmark_obj))
+            if version["FileId"] not in self.migrated_file_ids:
+                self.add_playstate(*values(version, QU.add_bookmark_obj))
             self.add_streams(*values(version, QU.add_streams_obj))
             self.artwork.add(version["Artwork"], version["FileId"], "videoversion")
         return complete

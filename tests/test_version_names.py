@@ -50,3 +50,8 @@ class VersionNamesTest(unittest.TestCase):
         used = {"4K"}
         self.assertEqual(distinct_label("4K", "a", used, {"Size": 25000000000}, {"Video": [{"codec": "hevc"}]}), "4K (HEVC, 25.0 GB)")
         self.assertEqual(distinct_label("4K", "b", used, {"Size": 25000000000}, {"Video": [{"codec": "hevc"}]}), "4K (HEVC, 25.0 GB) (2)")
+
+    def test_disc_number_metadata_and_path(self):
+        self.assertEqual(version_label({"DiscNumber": 1, "VideoType": "BluRay"}, {}, {}), "Disc 1 - BDMV")
+        self.assertEqual(version_label({"Path": "/films/Justice League/Disc 2/BDMV/index.bdmv"}, {}, {}), "Disc 2 - BDMV")
+        self.assertEqual(version_label({"VideoType": "BluRay", "RunTimeTicks": 100}, {}, {}), "BDMV")

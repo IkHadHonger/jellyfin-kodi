@@ -121,3 +121,64 @@ def valid_reference(cursor, reference):
         return True
     cursor.execute("SELECT 1 FROM videoversion WHERE idMedia = ? AND idFile = ? AND media_type = 'movie'", (reference[0], reference[1]))
     return cursor.fetchone() is not None
+
+def merge_existing_versions(video, jf, primary_id, primary_ref, secondary_id, secondary_ref):
+    """Move a standalone movie's existing file without touching file-level state.
+
+    Reject shared, manually grouped, collection-linked, or inconsistent rows.
+    Savepoints protect both databases against statement failures.
+    """
+    target, target_file = primary_ref[:2]
+    old, old_file = secondary_ref[:2]
+    if target == old or target_file == old_file or primary_ref[6] != secondary_ref[6]:
+        return False
+    if primary_ref[7] or secondary_ref[7]:
+        return False
+    if not valid_reference(video, primary_ref) or not valid_reference(video, secondary_ref):
+        return False
+    for mid, fid in ((target, target_file), (old, old_file)):
+        video.execute("SELECT idFile, idSet FROM movie WHERE idMovie = ?", (mid,))
+        row = video.fetchone()
+        if not row or row[0] != fid or row[1] not in (None, 0, -1):
+            return False
+        video.execute("SELECT idFile, itemType FROM videoversion WHERE idMedia = ? AND media_type = 'movie'", (mid,))
+        assets = video.fetchall()
+        if len(assets) != 1 or assets[0][0] != fid:
+            return False
+        jf.execute("SELECT jellyfin_id FROM jellyfin WHERE kodi_id = ? AND media_type = 'movie'", (mid,))
+        refs = jf.fetchall()
+        if len(refs) != 1 or refs[0][0] != (primary_id if mid == target else secondary_id):
+            return False
+    video.execute("SELECT itemType FROM videoversion WHERE idFile = ?", (target_file,))
+    target_type = video.fetchone()[0]
+    video.execute("SELECT itemType FROM videoversion WHERE idFile = ?", (old_file,))
+    if video.fetchone()[0] != target_type:
+        return False
+    # Preserve the secondary's artwork and rating data on disk in a recovery record.
+    # No physical file, file row, streamdetails, or bookmark is deleted.
+    video.execute("SAVEPOINT merge_versions")
+    jf.execute("SAVEPOINT merge_versions")
+    try:
+        # Kodi's movie-delete triggers may remove the original version row, so move it first.
+        video.execute("UPDATE videoversion SET idMedia = ? WHERE idFile = ? AND idMedia = ?", (target, old_file, old))
+        if video.rowcount != 1:
+            raise RuntimeError("Version move failed")
+        jf.execute("UPDATE jellyfin SET kodi_id = ?, jellyfin_parent_id = ? WHERE jellyfin_id = ? AND kodi_id = ?", (target, primary_id, secondary_id, old))
+        if jf.rowcount != 1:
+            raise RuntimeError("Reference move failed")
+        video.execute("DELETE FROM movie WHERE idMovie = ?", (old,))
+        video.execute("SELECT 1 FROM files WHERE idFile = ?", (old_file,))
+        if video.fetchone() is None:
+            raise RuntimeError("Movie deletion removed file")
+        video.execute("SELECT 1 FROM videoversion WHERE idFile = ? AND idMedia = ?", (old_file, target))
+        if video.fetchone() is None:
+            raise RuntimeError("Movie deletion removed moved version")
+    except Exception:
+        video.execute("ROLLBACK TO merge_versions")
+        jf.execute("ROLLBACK TO merge_versions")
+        video.execute("RELEASE merge_versions")
+        jf.execute("RELEASE merge_versions")
+        raise
+    video.execute("RELEASE merge_versions")
+    jf.execute("RELEASE merge_versions")
+    return True

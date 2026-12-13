@@ -1284,3 +1284,11 @@ msgstr "Automatically group movie versions by TMDB/IMDb (experimental)"
 msgctxt "#30903"
 msgid "Native mode only. Matches within a library. Existing separate Kodi movie entries are not merged. Back up your library before enabling."
 msgstr "Native mode only. Matches within a library. Existing separate Kodi movie entries are not merged. Back up your library before enabling."
+
+msgctxt "#30904"
+msgid "Merge existing duplicate movie entries (experimental)"
+msgstr "Merge existing duplicate movie entries (experimental)"
+
+msgctxt "#30905"
+msgid "Merge two verified standalone movies in Kodi only. Groups, collections and ambiguous references are skipped. Back up Kodi and Jellyfin databases first."
+msgstr "Merge two verified standalone movies in Kodi only. Groups, collections and ambiguous references are skipped. Back up Kodi and Jellyfin databases first."

@@ -11,6 +11,9 @@ def version_label(item, source, obj):
     playback = str(obj.get("Path") or "").replace("\\", "/") + "/" + str(obj.get("SourceFilename") or "")
     text = " ".join((name, *path.split("/")[-3:], *resolved.split("/")[-3:], str(item.get("Edition") or ""), str(obj.get("VersionEdition") or "")))
     parts = []
+    disc = disc_number(item, source, obj, text)
+    if disc is not None:
+        parts.append("Disc {}".format(disc))
     extra_type = str(item.get("ExtraType") or source.get("ExtraType") or "").lower()
     if extra_type in ("bonusdisc", "bonusfeature", "specialfeature", "behindthescenes", "deletedscene", "interview", "featurette", "extra") or re.search(r"\b(?:bonus[ ._-]+(?:disc|features?)|extras|special[ ._-]+features)\b", text, re.I):
         parts.append("Bonus Disc")
@@ -102,3 +105,11 @@ def distinct_label(label, source_id, used, source=None, obj=None):
     candidate = "{} ({})".format(candidate, number)
     used.add(candidate)
     return candidate
+
+def disc_number(item, source, obj, text):
+    """Use explicit disc metadata or a bounded disc/part marker, never runtime."""
+    for value in (source.get("DiscNumber"), item.get("DiscNumber"), obj.get("VersionDiscNumber")):
+        if str(value).isdigit() and 1 <= int(value) <= 99:
+            return int(value)
+    matches = {int(value) for value in re.findall(r"\b(?:disc|disk|cd)[ ._-]*0*([1-9][0-9]?)\b", text, re.I)}
+    return next(iter(matches)) if len(matches) == 1 else None

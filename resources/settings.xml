@@ -121,6 +121,14 @@
 					</dependencies>
 					<control type="toggle"/>
 				</setting>
+				<setting id="mergeExistingVersions" type="boolean" label="30904" help="30905" parent="autoGroupVersions">
+					<level>0</level>
+					<default>false</default>
+					<dependencies>
+						<dependency type="enable" setting="autoGroupVersions">true</dependency>
+					</dependencies>
+					<control type="toggle"/>
+				</setting>
 				<setting id="useExtras" type="boolean" label="30901" help="" parent="useVersions">
 					<level>0</level>
 					<default>false</default>

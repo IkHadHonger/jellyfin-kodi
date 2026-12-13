@@ -73,3 +73,17 @@ class IdentityGroupingTests(unittest.TestCase):
             cursor.execute("INSERT INTO files VALUES (9)")
             cursor.execute("INSERT INTO videoversion VALUES (7, 9, 'movie')")
             self.assertTrue(module.valid_reference(cursor, (7, 9)))
+
+    def test_merge_preserves_file_and_bookmark(self):
+        import sqlite3
+        with sqlite3.connect(":memory:") as video, sqlite3.connect(":memory:") as jf:
+            v, j = video.cursor(), jf.cursor()
+            v.executescript("CREATE TABLE movie(idMovie INTEGER,idFile INTEGER,idSet INTEGER); CREATE TABLE files(idFile INTEGER); CREATE TABLE videoversion(idFile INTEGER,idMedia INTEGER,media_type TEXT,itemType INTEGER); CREATE TABLE bookmark(idFile INTEGER, timeInSeconds REAL); INSERT INTO movie VALUES (1,11,NULL),(2,22,NULL); INSERT INTO files VALUES (11),(22); INSERT INTO videoversion VALUES (11,1,'movie',0),(22,2,'movie',0); INSERT INTO bookmark VALUES (22,123);")
+            j.executescript("CREATE TABLE jellyfin(jellyfin_id TEXT,kodi_id INTEGER,media_type TEXT,jellyfin_parent_id TEXT); INSERT INTO jellyfin VALUES ('a',1,'movie',NULL),('b',2,'movie',NULL);")
+            a = (1,11,0,None,'movie','Movie','lib',None)
+            b = (2,22,0,None,'movie','Movie','lib',None)
+            self.assertTrue(module.merge_existing_versions(v,j,'a',a,'b',b))
+            self.assertEqual(v.execute("SELECT idMovie FROM movie").fetchall(), [(1,)])
+            self.assertEqual(v.execute("SELECT idMedia FROM videoversion ORDER BY idFile").fetchall(), [(1,),(1,)])
+            self.assertEqual(v.execute("SELECT * FROM bookmark").fetchall(), [(22,123.0)])
+            self.assertEqual(j.execute("SELECT kodi_id,jellyfin_parent_id FROM jellyfin WHERE jellyfin_id='b'").fetchone(), (1,'a'))
