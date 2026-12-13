@@ -1,5 +1,6 @@
 """Conservative identity matching for separately indexed movie editions."""
 import re
+from urllib.parse import unquote
 
 
 def provider_ids(item):
@@ -33,7 +34,12 @@ def matching_identity(left, right):
     if not shared or any(a[key] != b[key] for key in shared):
         return False
     if left.get("ProductionYear") and right.get("ProductionYear") and left["ProductionYear"] != right["ProductionYear"]:
-        return False
+        # Only the local reconciliation pass supplies normalized titles.
+        years = [str(x["ProductionYear"]) for x in (left, right)]
+        if not ("imdb" in shared and left.get("title") and left["title"] == right.get("title")
+                and all(re.fullmatch(r"[12][0-9]{3}", y) for y in years)
+                and abs(int(years[0]) - int(years[1])) == 1):
+            return False
     return True
 
 
@@ -122,6 +128,18 @@ def valid_reference(cursor, reference):
     cursor.execute("SELECT 1 FROM videoversion WHERE idMedia = ? AND idFile = ? AND media_type = 'movie'", (reference[0], reference[1]))
     return cursor.fetchone() is not None
 
+def disc_root(path):
+    if path.startswith("bluray://"):
+        encoded, sep, suffix = path[9:].partition("/BDMV/PLAYLIST/")
+        if sep and re.fullmatch(r"[0-9]+\.mpls", suffix, re.I):
+            return unquote(encoded).rstrip("/")
+        if path.endswith("/menu"):
+            return unquote(path[9:-5]).rstrip("/")
+    if path.lower().endswith("/bdmv/index.bdmv"):
+        return path[:-len("/BDMV/index.bdmv")].rstrip("/")
+    return None
+
+
 def recover_primary_reference(video, jf, jellyfin_id, reference):
     """Repair only a stale file/path pointer when the mapped Kodi movie is intact."""
     if not reference or valid_reference(video, reference):
@@ -132,6 +150,25 @@ def recover_primary_reference(video, jf, jellyfin_id, reference):
     row = video.fetchone()
     if not row:
         return reference
+    video.execute("SELECT idFile FROM videoversion WHERE idMedia=? AND media_type='movie'", (movie_id,))
+    if len(video.fetchall()) > 1:
+        # The primary is not a fallback for a missing secondary disc.
+        video.execute("SELECT strPath FROM path WHERE idPath=?", (reference[2],))
+        old = video.fetchone()
+        root = disc_root(old[0] + "index.bdmv") if old and old[0] else None
+        video.execute("""SELECT v.idFile,f.idPath,p.strPath||f.strFilename AS source
+                         FROM videoversion v JOIN files f ON f.idFile=v.idFile
+                         JOIN path p ON p.idPath=f.idPath WHERE v.idMedia=?
+                         AND v.media_type='movie' AND v.itemType=1""", (movie_id,))
+        matches = [(fid,pid) for fid,pid,path in video.fetchall()
+                   if root and path and disc_root(path) == root]
+        if len(matches) != 1:
+            return None
+        row = matches[0]
+    jf.execute("""SELECT jellyfin_id FROM jellyfin WHERE kodi_fileid=? AND jellyfin_id<>?
+                  AND media_type IN ('movie','episode','musicvideo')""", (row[0], jellyfin_id))
+    if jf.fetchone():
+        return None
     jf.execute("""SELECT COUNT(*) AS mapping_count FROM jellyfin
                   WHERE jellyfin_id=? AND kodi_id=? AND media_type='movie'""",
                (jellyfin_id, movie_id))
@@ -169,6 +206,17 @@ def _preserve_movie_metadata(video, target, old):
                          AND t.media_type='movie' AND t.type=s.type AND t.value=s.value)""",
                       (target, old, target))
     if _has_table(video, "rating"):
+        # Keep conflicting source values with the edition that supplied them.
+        video.execute("""INSERT INTO rating(media_id,media_type,rating_type,rating,votes)
+                         SELECT m.idFile,'videoversion',s.rating_type,s.rating,s.votes
+                         FROM rating s JOIN movie m ON m.idMovie=s.media_id
+                         WHERE s.media_id=? AND s.media_type='movie'
+                         AND EXISTS (SELECT 1 FROM rating t WHERE t.media_id=?
+                             AND t.media_type='movie' AND t.rating_type=s.rating_type
+                             AND (t.rating IS NOT s.rating OR t.votes IS NOT s.votes))
+                         AND NOT EXISTS (SELECT 1 FROM rating x WHERE x.media_id=m.idFile
+                             AND x.media_type='videoversion' AND x.rating_type=s.rating_type)""",
+                      (old, target))
         video.execute("""INSERT INTO rating(media_id,media_type,rating_type,rating,votes)
                          SELECT ?,'movie',s.rating_type,s.rating,s.votes FROM rating s
                          WHERE s.media_id=? AND s.media_type='movie'
@@ -299,6 +347,49 @@ def repair_orphan_versions(video, jf, library_id, report=None):
     repaired = []
     for old, fid, collection, count, played, path, filename in candidates:
         if old in referenced_movies:
+            continue
+        if fid in referenced_files and path and filename:
+            owners = [mid for mid, file_id in mapped if file_id == fid]
+            if len(owners) != 1 or sum(1 for _,f,t in all_refs if f == fid and
+                                      t in ("movie","episode","musicvideo")) != 1:
+                skipped(old, "ambiguous or unrelated file owner")
+                continue
+            target = owners[0]
+            video.execute("SELECT idMedia FROM videoversion WHERE media_type='movie' AND (idMedia=? OR idFile=?) AND itemType=1", (old,fid))
+            if video.fetchall() != [(target,)]:
+                continue
+            video.execute("SELECT idFile FROM videoversion WHERE media_type='movie' AND idMedia=?", (old,))
+            if video.fetchone():
+                continue
+            a,b = ids(old),ids(target)
+            shared = a.keys() & b.keys()
+            if not shared or any(a[k]!=b[k] for k in shared):
+                continue
+            video.execute("""SELECT m.idMovie FROM movie m JOIN movie s ON s.idMovie=?
+                             JOIN videoversion v ON v.idMedia=m.idMovie AND v.idFile=m.idFile
+                             WHERE m.idMovie=? AND m.idFile<>? AND m.idSet IS s.idSet
+                             AND m.c00=s.c00 AND v.media_type='movie' AND v.itemType=1
+                             AND (s.userrating IS NULL OR s.userrating=m.userrating)""",(old,target,fid))
+            if not video.fetchone():
+                continue
+            bookmarks = state(fid)
+            video.execute("SAVEPOINT shared_file")
+            try:
+                _preserve_movie_metadata(video,target,old)
+                video.execute("DELETE FROM movie WHERE idMovie=? AND idFile=?", (old,fid))
+                if video.rowcount != 1 or state(fid) != bookmarks:
+                    raise ValueError("Shared file changed")
+                video.execute("""SELECT f.playCount,f.lastPlayed FROM files f JOIN videoversion v
+                                 ON v.idFile=f.idFile WHERE v.idMedia=? AND v.idFile=?
+                                 AND v.media_type='movie'""",(target,fid))
+                if video.fetchall() != [(count,played)]:
+                    raise ValueError("Shared version lost")
+            except Exception:
+                video.execute("ROLLBACK TO shared_file")
+                raise
+            finally:
+                video.execute("RELEASE shared_file")
+            repaired.append((old,target))
             continue
         if fid in referenced_files or not path or not filename:
             skipped(old, "referenced file or missing path")

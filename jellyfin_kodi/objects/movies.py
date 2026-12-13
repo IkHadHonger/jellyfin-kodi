@@ -70,6 +70,9 @@ class Movies(KodiDb):
         if self.versions_enabled() and e_item and not valid_reference(self.cursor, e_item):
             e_item = recover_primary_reference(
                 self.cursor, self.jellyfin_db.cursor, item["Id"], e_item)
+            if e_item is None:
+                LOG.warning("No unique free native version for %s", item["Id"])
+                return
         if self.versions_enabled() and e_item and not valid_reference(self.cursor, e_item):
             # Do not reuse stale Kodi IDs: another movie may have acquired them.
             LOG.info("Discarding stale mapping for %s", item["Id"])
@@ -265,8 +268,11 @@ class Movies(KodiDb):
         for candidate in group:
             candidate_id = candidate["Id"]
             row = self.jellyfin_db.get_item_by_id(candidate_id)
+            original = row
             row = recover_primary_reference(
                 self.cursor, self.jellyfin_db.cursor, candidate_id, row)
+            if original and row is None:
+                return item, True
             references[candidate_id] = row if valid_reference(self.cursor, row) else None
         existing = {row[0] for row in references.values() if row is not None}
         if len(existing) > 1:

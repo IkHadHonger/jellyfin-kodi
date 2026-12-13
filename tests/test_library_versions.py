@@ -8,6 +8,7 @@ package = types.ModuleType("native_test_objects")
 package.__path__ = [str(Path(__file__).resolve().parents[1] / "jellyfin_kodi" / "objects")]
 sys.modules[package.__name__] = package
 from native_test_objects.library_versions import reconcile, native_conflict
+from native_test_objects.version_grouping import recover_primary_reference, repair_orphan_versions
 
 
 class LibraryVersions(unittest.TestCase):
@@ -69,3 +70,48 @@ class LibraryVersions(unittest.TestCase):
     def test_unmapped_file(self):
         self.j.execute("UPDATE jellyfin SET kodi_fileid=11 WHERE kodi_id=3")
         self.assertEqual(self.merge(), [])
+
+    def test_release_year_difference_requires_imdb_and_matching_title(self):
+        self.v.execute("UPDATE movie SET c07='2025' WHERE idMovie=2")
+        self.v.execute("UPDATE uniqueid SET type='tmdb',value='99'")
+        self.assertEqual(self.merge(), [])
+        self.v.execute("UPDATE uniqueid SET type='imdb',value='tt99'")
+        self.v.execute("UPDATE movie SET c07='2026' WHERE idMovie=2")
+        self.assertEqual(self.merge(), [])
+        self.v.execute("UPDATE movie SET c07='2025' WHERE idMovie=2")
+        self.v.executescript("""
+            CREATE TABLE rating(media_id,media_type,rating_type,rating,votes);
+            INSERT INTO rating VALUES (1,'movie','imdb',8,20),(2,'movie','imdb',7,10);
+        """)
+        self.assertEqual(self.merge(), [(1,2,3)])
+        self.assertEqual(self.v.execute("SELECT rating FROM rating WHERE media_type='videoversion' AND media_id=22").fetchall(), [(7,)])
+        self.assertEqual(self.merge(), [])
+
+    def test_disc_recovery_does_not_claim_primary(self):
+        self.v.executescript("""
+            UPDATE videoversion SET idMedia=1 WHERE idFile=22;
+            UPDATE path SET strPath='bluray://%2Fb%2F/' WHERE idPath=2;
+            UPDATE files SET strFilename='menu' WHERE idFile=22;
+            INSERT INTO path VALUES(4,'/b/BDMV/');
+        """)
+        self.j.execute("UPDATE jellyfin SET kodi_id=1,kodi_fileid=99,kodi_pathid=4 WHERE jellyfin_id='b'")
+        self.assertIsNone(recover_primary_reference(self.v,self.j,'b',(1,99,3)))
+        self.assertEqual(recover_primary_reference(self.v,self.j,'b',(1,99,4)), (1,22,2))
+        self.assertTrue(native_conflict(self.v,1,None,'/b/BDMV/index.bdmv'))
+
+    def test_shared_file_orphan_preserves_version(self):
+        self.v.executescript("""
+            ALTER TABLE files ADD COLUMN playCount;
+            ALTER TABLE files ADD COLUMN lastPlayed;
+            CREATE TABLE bookmark(idFile,timeInSeconds,totalTimeInSeconds,player,type);
+            INSERT INTO bookmark VALUES(22,120,3600,'DVDPlayer',1);
+            UPDATE videoversion SET idMedia=1 WHERE idFile=22;
+        """)
+        self.j.execute("UPDATE jellyfin SET kodi_id=1 WHERE kodi_id=2")
+        self.v.execute("UPDATE movie SET userrating=9 WHERE idMovie=2")
+        self.assertEqual(repair_orphan_versions(self.v,self.j,'Disc'), [])
+        self.v.execute("UPDATE movie SET userrating=NULL WHERE idMovie=2")
+        self.assertEqual(repair_orphan_versions(self.v,self.j,'Disc'), [(2,1)])
+        self.assertEqual(self.v.execute("SELECT idMedia FROM videoversion WHERE idFile=22").fetchall(), [(1,)])
+        self.assertEqual(self.v.execute("SELECT timeInSeconds FROM bookmark").fetchall(), [(120,)])
+        self.assertEqual(repair_orphan_versions(self.v,self.j,'Disc'), [])

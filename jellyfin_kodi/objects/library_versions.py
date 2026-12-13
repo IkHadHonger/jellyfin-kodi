@@ -2,7 +2,7 @@
 from collections import defaultdict
 from urllib.parse import unquote
 
-from .version_grouping import IdentityIndex, provider_ids, _preserve_movie_metadata
+from .version_grouping import IdentityIndex, provider_ids, _preserve_movie_metadata, disc_root
 from .version_names import distinct_label, version_label
 
 
@@ -19,9 +19,8 @@ def native_conflict(video, mid, fid, path):
             if fid is not None and existing != fid:
                 return True
             continue
-        if current.startswith('bluray://') and current.lower().endswith('.mpls'):
-            root = unquote(current[9:].partition('/BDMV/PLAYLIST/')[0]).rstrip('/')
-            if existing == fid or root + '/BDMV/index.bdmv' == path:
+        if current.startswith('bluray://') and disc_root(current):
+            if existing == fid or disc_root(current) == disc_root(path):
                 return True
     return False
 
