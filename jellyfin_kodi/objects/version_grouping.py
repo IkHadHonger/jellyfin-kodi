@@ -200,7 +200,7 @@ def merge_existing_versions(video, jf, primary_id, primary_ref, secondary_id, se
     jf.execute("RELEASE merge_versions")
     return True
 
-def repair_orphan_versions(video, jf, library_id):
+def repair_orphan_versions(video, jf, library_id, report=None):
     """Remove only unreferenced duplicate posters with an identical mapped file.
 
     Keep both file rows and all file-level state. Conflicting state, identities,
@@ -208,10 +208,15 @@ def repair_orphan_versions(video, jf, library_id):
     """
     jf.execute("SELECT kodi_id,kodi_fileid FROM jellyfin WHERE media_type='movie' AND media_folder=?", (library_id,))
     mapped = set(jf.fetchall())
-    jf.execute("SELECT kodi_id,kodi_fileid FROM jellyfin")
+    # Movie IDs are scoped to their media table. File IDs remain global
+    # within the video database, but music file IDs are from another database.
+    jf.execute("SELECT kodi_id,kodi_fileid,media_type FROM jellyfin")
     all_refs = jf.fetchall()
-    referenced_movies = {row[0] for row in all_refs}
-    referenced_files = {row[1] for row in all_refs}
+    referenced_movies = {row[0] for row in all_refs if row[2] == "movie"}
+    referenced_files = {row[1] for row in all_refs if row[2] in ("movie", "episode", "musicvideo")}
+    def skipped(mid, reason):
+        if report is not None:
+            report(mid, reason)
     video.execute("""SELECT m.idMovie,m.idFile,m.idSet,f.playCount,f.lastPlayed,p.strPath,f.strFilename
                      FROM movie m JOIN files f ON f.idFile=m.idFile JOIN path p ON p.idPath=f.idPath""")
     candidates = video.fetchall()
@@ -223,11 +228,15 @@ def repair_orphan_versions(video, jf, library_id):
         return video.fetchall()
     repaired = []
     for old, fid, collection, count, played, path, filename in candidates:
-        if old in referenced_movies or fid in referenced_files or not path or not filename:
+        if old in referenced_movies:
+            continue
+        if fid in referenced_files or not path or not filename:
+            skipped(old, "referenced file or missing path")
             continue
         video.execute("SELECT idFile,itemType FROM videoversion WHERE idMedia=? AND media_type='movie'", (old,))
         versions = video.fetchall()
         if len(versions)!=1 or versions[0] != (fid,1):
+            skipped(old, "not a single primary video version")
             continue
         video.execute("""SELECT v.idMedia,v.idFile,m.idSet,f.playCount,f.lastPlayed
                          FROM videoversion v JOIN movie m ON m.idMovie=v.idMedia
@@ -236,15 +245,19 @@ def repair_orphan_versions(video, jf, library_id):
                       (path,filename,old))
         matches = video.fetchall()
         if len(matches)!=1:
+            skipped(old, "no unique exact-path match")
             continue
         target, target_file, target_set, target_count, target_played = matches[0]
         if (target,target_file) not in mapped or target_file==fid or collection!=target_set:
+            skipped(old, "target reference or collection mismatch")
             continue
         a,b = ids(old),ids(target)
         shared = a.keys() & b.keys()
         if not shared or any(a[k]!=b[k] for k in shared):
+            skipped(old, "provider identity mismatch")
             continue
         if (count or 0,played)!=(target_count or 0,target_played) or state(fid)!=state(target_file):
+            skipped(old, "playback state mismatch")
             continue
         video.execute("SAVEPOINT repair_orphan")
         try:

@@ -110,7 +110,7 @@ class IdentityGroupingTests(unittest.TestCase):
 
     def test_orphan_duplicate_repair(self):
         import sqlite3
-        for conflict in (None, "identity", "resume", "collection", "reference", "path", "extra"):
+        for conflict in (None, "episode_id_collision", "song_file_collision", "episode_file_reference", "identity", "resume", "collection", "reference", "path", "extra"):
             with self.subTest(conflict=conflict), sqlite3.connect(":memory:") as video, sqlite3.connect(":memory:") as jf:
                 v,j=video.cursor(),jf.cursor()
                 v.executescript("""
@@ -128,15 +128,21 @@ class IdentityGroupingTests(unittest.TestCase):
                     CREATE TRIGGER delete_movie AFTER DELETE ON movie BEGIN DELETE FROM videoversion WHERE idMedia=OLD.idMovie AND idFile=OLD.idFile AND media_type='movie'; END;
                 """)
                 j.executescript("CREATE TABLE jellyfin(kodi_id INTEGER,kodi_fileid INTEGER,media_type TEXT,media_folder TEXT); INSERT INTO jellyfin VALUES (230,230,'movie','lib'),(230,5133,'movie','lib');")
+                if conflict=="episode_id_collision": j.execute("INSERT INTO jellyfin VALUES (669,9000,'episode','tv')")
+                if conflict=="song_file_collision": j.execute("INSERT INTO jellyfin VALUES (669,5056,'song','music')")
+                if conflict=="episode_file_reference": j.execute("INSERT INTO jellyfin VALUES (669,5056,'episode','tv')")
                 if conflict=="identity": v.execute("UPDATE uniqueid SET value='tt123' WHERE media_id=669")
                 if conflict=="resume": v.execute("INSERT INTO bookmark VALUES (5056,123,500,'VideoPlayer',1)")
                 if conflict=="collection": v.execute("UPDATE movie SET idSet=18 WHERE idMovie=669")
                 if conflict=="reference": j.execute("INSERT INTO jellyfin VALUES (669,5056,'movie','lib')")
                 if conflict=="path": v.execute("UPDATE path SET strPath='nfs://other/' WHERE idPath=2")
                 if conflict=="extra": v.execute("INSERT INTO videoversion VALUES (999,669,'movie',2)")
-                self.assertEqual(module.repair_orphan_versions(v,j,'lib'), [] if conflict else [(669,230)])
+                blocked = conflict not in (None, "episode_id_collision", "song_file_collision")
+                messages = []
+                self.assertEqual(module.repair_orphan_versions(v,j,'lib', lambda mid, reason: messages.append((mid,reason))), [] if blocked else [(669,230)])
+                if blocked and conflict != "reference": self.assertTrue(any(mid == 669 for mid, reason in messages))
                 self.assertEqual(v.execute("SELECT COUNT(*) FROM files").fetchone(),(3,))
-                self.assertEqual(v.execute("SELECT COUNT(*) FROM movie").fetchone(),(2 if conflict else 1,))
-                if not conflict:
+                self.assertEqual(v.execute("SELECT COUNT(*) FROM movie").fetchone(),(2 if blocked else 1,))
+                if not blocked:
                     self.assertEqual(module.repair_orphan_versions(v,j,'lib'),[])
                     self.assertEqual(v.execute("SELECT idFile FROM videoversion ORDER BY idFile").fetchall(),[(230,),(5133,)])

@@ -355,8 +355,15 @@ class FullSync(object):
             if (self.direct_path and obj.versions_enabled()
                     and settings("autoGroupVersions") == "true"
                     and settings("mergeExistingVersions") == "true"):
-                for old, target in repair_orphan_versions(videodb.cursor, jellyfindb.cursor, library["Id"]):
+                LOG.info("Starting orphan movie repair for library %s", library["Id"])
+                repairs = repair_orphan_versions(
+                    videodb.cursor, jellyfindb.cursor, library["Id"],
+                    lambda mid, reason: LOG.info("Orphan movie %s skipped: %s", mid, reason))
+                for old, target in repairs:
                     LOG.info("Repaired orphan movie %s; retained mapped movie %s", old, target)
+                LOG.info("Orphan movie repair finished: %s repaired", len(repairs))
+            else:
+                LOG.info("Orphan movie repair disabled by sync settings")
 
     def movies_compare(self, library, obj, jellyfinydb):
         """Compare entries from library to what's in the jellyfindb. Remove surplus"""
