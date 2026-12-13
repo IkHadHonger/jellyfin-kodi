@@ -22,6 +22,7 @@ from ..helper.utils import find_library
 from ..helper.exceptions import PathValidationException
 
 from .obj import Objects
+from .library_versions import native_conflict
 from .version_names import version_label, distinct_label, edition_tags, grouped_tags
 from .version_grouping import eligible, source_for_item, IdentityIndex, valid_reference, recover_primary_reference, grouped_reference, merge_existing_versions
 from .ratings import collect_bluray_audio, collect_source_ratings, sync_source_ratings, nfo_candidates, read_adjacent_nfos
@@ -67,6 +68,10 @@ class Movies(KodiDb):
             self.jellyfin_db.remove_item(item["Id"])
             e_item = None
         if self.direct_path and self.versions_enabled() and settings("autoGroupVersions") == "true":
+            if e_item and not self.check_movie_file_primary(e_item[0], e_item[1]):
+                # The server primary may be a secondary Kodi file (manual grouping).
+                # Never write that file's path and playstate to Kodi's primary.
+                return
             item, skip = self.auto_group_item(item, e_item)
             if skip:
                 return
@@ -158,6 +163,10 @@ class Movies(KodiDb):
 
         obj["VersionSourcePath"] = obj["Path"]
         self.get_path_filename(obj)
+        if (update and self.direct_path and self.versions_enabled()
+                and native_conflict(self.cursor, obj["MovieId"], obj["FileId"], obj["Path"] + obj["Filename"])):
+            LOG.warning("Preserving existing Kodi version path for movie %s", obj["MovieId"])
+            return
         self.trailer(obj)
 
         if obj["Countries"]:
@@ -355,6 +364,11 @@ class Movies(KodiDb):
             version["Path"] = version_api.get_file_path(version["Path"])
             version["VersionSourcePath"] = version["Path"]
             self.get_path_filename(version)
+            if (not extra and self.direct_path and native_conflict(
+                    self.cursor, obj["MovieId"], previous[1] if previous and previous[0] == obj["MovieId"] else None,
+                    version["Path"] + version["Filename"])):
+                complete = False
+                continue
             version["PathId"] = self.add_path(*values(version, QU.add_path_obj))
 
             # Find the correct version name for this source

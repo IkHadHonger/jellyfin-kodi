@@ -6,6 +6,26 @@ from .version_grouping import IdentityIndex, provider_ids, _preserve_movie_metad
 from .version_names import distinct_label, version_label
 
 
+def native_conflict(video, mid, fid, path):
+    """Do not replace an existing playlist or create its index.bdmv twin."""
+    for existing, current in video.execute("""
+            SELECT a.idFile,p.strPath||f.strFilename FROM videoversion a
+            JOIN files f ON f.idFile=a.idFile JOIN path p ON p.idPath=f.idPath
+            WHERE a.idMedia=? AND a.media_type='movie' AND a.itemType=1
+            """, (mid,)).fetchall():
+        if not current:
+            continue
+        if current == path:
+            if fid is not None and existing != fid:
+                return True
+            continue
+        if current.startswith('bluray://') and current.lower().endswith('.mpls'):
+            root = unquote(current[9:].partition('/BDMV/PLAYLIST/')[0]).rstrip('/')
+            if existing == fid or root + '/BDMV/index.bdmv' == path:
+                return True
+    return False
+
+
 def same_disc(video, old_file, old_path, path):
     if video.execute("SELECT idFile FROM files WHERE idFile=?", (old_file,)).fetchone():
         return False
@@ -123,6 +143,8 @@ def _merge(v, j, group, refs, members):
                 obj = {'Video': [dict(zip(('width','height','hdrtype','hdrdetail'), video))] if video else [],
                        'Audio': [dict(codec=c, channels=n) for c,n in audio]}
                 label = version_label({'Path': unquote(path)}, {}, obj)
+                if '/BDMV/' in path and unquote(path).split('/BDMV/')[0].upper().endswith(' 3D'):
+                    label = label.replace('BDMV', '3D - BDMV')
                 if path.lower().endswith('.mpls'):
                     label = label.replace('BDMV', 'Blu-ray - MPLS')
                 if 'Bonus Disc' in label:

@@ -7,7 +7,7 @@ from pathlib import Path
 package = types.ModuleType("native_test_objects")
 package.__path__ = [str(Path(__file__).resolve().parents[1] / "jellyfin_kodi" / "objects")]
 sys.modules[package.__name__] = package
-from native_test_objects.library_versions import reconcile
+from native_test_objects.library_versions import reconcile, native_conflict
 
 
 class LibraryVersions(unittest.TestCase):
@@ -57,6 +57,14 @@ class LibraryVersions(unittest.TestCase):
     def test_title_conflict(self):
         self.v.execute("UPDATE movie SET c00='Premiere' WHERE idMovie=3")
         self.assertEqual(self.merge(), [])
+
+    def test_playlist_and_remux_guards(self):
+        self.v.execute("UPDATE path SET strPath='bluray://smb%3a%2f%2fhost%2fDisc%202%2f/BDMV/PLAYLIST/' WHERE idPath=1")
+        self.v.execute("UPDATE files SET strFilename='00800.mpls' WHERE idFile=11")
+        self.assertTrue(native_conflict(self.v, 1, None, 'smb://host/Disc 2/BDMV/index.bdmv'))
+        self.assertFalse(native_conflict(self.v, 1, None, 'smb://host/Disc 1/BDMV/index.bdmv'))
+        self.assertTrue(native_conflict(self.v, 1, 11, '/b/b.mkv'))
+        self.assertFalse(native_conflict(self.v, 2, 22, '/b/b.mkv'))
 
     def test_unmapped_file(self):
         self.j.execute("UPDATE jellyfin SET kodi_fileid=11 WHERE kodi_id=3")
