@@ -1,8 +1,12 @@
-name: Deploy custom Jellyfin
+name: Deploy native video versions test build
 
 on:
   workflow_dispatch:
-  workflow_call:
+  push:
+    branches:
+      - feature/native-video-versions
+    paths:
+      - '.github/workflows/deploy-to-my-repo.yml'
 
 permissions:
   contents: read
@@ -12,10 +16,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout cube-custom
+      - name: Checkout native video versions test branch
         uses: actions/checkout@v4
         with:
-          ref: cube-custom
+          ref: feature/native-video-versions
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -132,7 +136,7 @@ jobs:
 
           mkdir -p "${DEST}/resources"
 
-          rm -f "${DEST}/${ADDON_ID}-"*.zip
+          # Retain previous ZIPs for rollback during experimental testing.
 
           cp "${ZIP_NAME}" "${DEST}/"
           cp addon.xml "${DEST}/addon.xml"
@@ -174,4 +178,4 @@ jobs:
           echo "- Version: ${{ steps.metadata.outputs.addon_version }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- ZIP: ${{ steps.package.outputs.zip_name }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Target: repository.silvo / cube-custom / piers" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Dolby Vision FEL/MEL patch included" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Experimental native video versions (PR #1110); Kodi runtime testing pending" >> "$GITHUB_STEP_SUMMARY"
