@@ -147,6 +147,13 @@ class API(object):
     def get_item(self, item_id):
         return self.users("/Items/%s" % item_id)
 
+    def get_movie_identity_candidates(self, library_id, provider_id):
+        return self.user_items(params={
+            "ParentId": library_id, "Recursive": True,
+            "IncludeItemTypes": "Movie", "AnyProviderIdEquals": provider_id,
+            "Fields": info(), "Limit": 100,
+        })
+
     def get_items(self, item_ids):
         all_results = []
         for i in range(0, len(item_ids), 150):

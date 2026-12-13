@@ -1276,3 +1276,11 @@ msgstr "Sync video extras"
 #. Unused: 33263, 33266, 33267, 33268
 #. Please use these next and remove from
 #. this list.
+
+msgctxt "#30902"
+msgid "Automatically group movie versions by TMDB/IMDb (experimental)"
+msgstr "Automatically group movie versions by TMDB/IMDb (experimental)"
+
+msgctxt "#30903"
+msgid "Native mode only. Matches within a library. Existing separate Kodi movie entries are not merged. Back up your library before enabling."
+msgstr "Native mode only. Matches within a library. Existing separate Kodi movie entries are not merged. Back up your library before enabling."

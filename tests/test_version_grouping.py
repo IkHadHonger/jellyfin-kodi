@@ -36,3 +36,14 @@ class IdentityGroupingTests(unittest.TestCase):
         b = movie("b", {"Tmdb": "123", "Imdb": "tt123"})
         c = movie("c", {"Tmdb": "123", "Imdb": "tt456"})
         self.assertEqual(module.candidate_groups([a, b, c]), [])
+
+    def test_source_for_item(self):
+        item = movie("a", {"Tmdb": "123"}, VideoType="BluRay")
+        self.assertEqual(module.source_for_item(item)["VideoType"], "BluRay")
+        self.assertEqual(module.source_for_item(item)["Id"], "a")
+
+    def test_choose_group(self):
+        a = movie("a", {"Tmdb": "123"})
+        b = movie("b", {"Tmdb": "123"})
+        self.assertEqual(len(module.choose_group([a, b], "b")), 2)
+        self.assertEqual(module.choose_group([a, b], "c"), [])

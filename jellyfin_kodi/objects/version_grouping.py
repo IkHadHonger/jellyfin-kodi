@@ -56,3 +56,17 @@ def candidate_groups(items):
         groups.append(group)
         remaining = [item for item in remaining if item["Id"] not in ids]
     return groups
+
+def choose_group(items, current_id):
+    """Only choose an unambiguous group that contains this item."""
+    return next((group for group in candidate_groups(items)
+                 if any(item["Id"] == current_id for item in group)), [])
+
+
+def source_for_item(item):
+    """Preserve the Jellyfin ID used to fetch the actual edition."""
+    sources = item.get("MediaSources") or []
+    source = next((s for s in sources if isinstance(s, dict) and s.get("Id") == item["Id"]), {})
+    return dict(source, Id=item["Id"], Path=item["Path"],
+                Name=source.get("Name") or item.get("Name") or "",
+                VideoType=item.get("VideoType"))

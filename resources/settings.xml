@@ -113,6 +113,14 @@
 					<default>false</default>
 					<control type="toggle"/>
 				</setting>
+				<setting id="autoGroupVersions" type="boolean" label="30902" help="30903" parent="useVersions">
+					<level>0</level>
+					<default>false</default>
+					<dependencies>
+						<dependency type="enable" setting="useVersions">true</dependency>
+					</dependencies>
+					<control type="toggle"/>
+				</setting>
 				<setting id="useExtras" type="boolean" label="30901" help="" parent="useVersions">
 					<level>0</level>
 					<default>false</default>
