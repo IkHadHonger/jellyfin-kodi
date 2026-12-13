@@ -113,3 +113,22 @@ def disc_number(item, source, obj, text):
             return int(value)
     matches = {int(value) for value in re.findall(r"\b(?:disc|disk|cd)[ ._-]*0*([1-9][0-9]?)\b", text, re.I)}
     return next(iter(matches)) if len(matches) == 1 else None
+
+# Technical tags are derived from individual editions, not the primary file.
+TECHNICAL_TAGS = frozenset(("UHD-BD", "Blu-ray", "Dolby Vision FEL", "Dolby Vision MEL", "Dolby Vision Hybrid", "REMUX"))
+def edition_tags(item, source, obj):
+    tags = set(item.get("Tags") or []) & TECHNICAL_TAGS
+    label = version_label(item, source, obj).split(" - ")
+    if "Bonus Disc" in label or item.get("ExtraType"):
+        return set()
+    if "BDMV" in label:
+        if "4K" in label:
+            tags.add("UHD-BD")
+            tags.discard("Blu-ray")
+        elif "1080p" in label:
+            tags.add("Blu-ray")
+            tags.discard("UHD-BD")
+    if "REMUX" in label:
+        tags.add("REMUX")
+    tags.update(set(label) & {"Dolby Vision FEL", "Dolby Vision MEL"})
+    return tags

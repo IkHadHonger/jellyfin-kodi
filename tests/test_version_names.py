@@ -55,3 +55,12 @@ class VersionNamesTest(unittest.TestCase):
         self.assertEqual(version_label({"DiscNumber": 1, "VideoType": "BluRay"}, {}, {}), "Disc 1 - BDMV")
         self.assertEqual(version_label({"Path": "/films/Justice League/Disc 2/BDMV/index.bdmv"}, {}, {}), "Disc 2 - BDMV")
         self.assertEqual(version_label({"VideoType": "BluRay", "RunTimeTicks": 100}, {}, {}), "BDMV")
+
+    def test_edition_tags(self):
+        disc = {"VideoType": "BluRay", "Path": "/films/Film/BDMV/index.bdmv"}
+        remux = {"Path": "/films/Film.REMUX.mkv", "Tags": ["Dolby Vision Hybrid"]}
+        video = {"Video": [{"width": 3840, "hdrtype": "dolbyvision", "hdrdetail": "7FEL"}]}
+        self.assertEqual(module.edition_tags(disc, {}, video), {"UHD-BD", "Dolby Vision FEL"})
+        self.assertEqual(module.edition_tags(remux, {}, video), {"REMUX", "Dolby Vision Hybrid", "Dolby Vision FEL"})
+        self.assertEqual(module.edition_tags(disc, {}, {"Video":[{"width":1920}]}), {"Blu-ray"})
+        self.assertEqual(module.edition_tags(dict(disc, ExtraType="BonusDisc"), {}, video), set())

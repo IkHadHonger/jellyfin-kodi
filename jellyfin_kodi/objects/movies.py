@@ -22,7 +22,7 @@ from ..helper.utils import find_library
 from ..helper.exceptions import PathValidationException
 
 from .obj import Objects
-from .version_names import version_label, distinct_label
+from .version_names import version_label, distinct_label, edition_tags
 from .version_grouping import eligible, source_for_item, IdentityIndex, valid_reference, merge_existing_versions
 from .ratings import collect_bluray_audio, collect_source_ratings, sync_source_ratings, nfo_candidates, read_adjacent_nfos
 from .kodi import Movies as KodiDb, queries as QU
@@ -181,6 +181,10 @@ class Movies(KodiDb):
 
         self.update_path(*values(obj, QU.update_path_movie_obj))
         self.update_file(*values(obj, QU.update_file_obj))
+        # Preserve local tags on grouped movies. Favorite state stays server-driven.
+        if self.versions_enabled() and len(obj["media_sources"]) > 1:
+            self.cursor.execute("SELECT t.name FROM tag t JOIN tag_link l ON t.tag_id=l.tag_id WHERE l.media_id=? AND l.media_type='movie'", (obj["MovieId"],))
+            obj["Tags"] = sorted(set(obj["Tags"]) | {r[0] for r in self.cursor.fetchall() if r[0] != "Favorite movies"})
         self.add_tags(*values(obj, QU.add_tags_movie_obj))
         self.add_genres(*values(obj, QU.add_genres_movie_obj))
         self.add_studios(*values(obj, QU.add_studios_movie_obj))
@@ -196,6 +200,8 @@ class Movies(KodiDb):
                 self.update_videoversion(*values(obj, QU.update_video_version_obj))
             self.artwork.add(obj["Artwork"], obj["FileId"], "videoversion")
             self.current_file_ids = {obj["FileId"]}
+            for tag in edition_tags(item, primary_source, obj):
+                self.get_tag(tag, obj["MovieId"], "movie")
             complete = self.add_versions(API, obj)
             if settings("useExtras") == "true":
                 complete = self.add_versions(API, obj, True) and complete
@@ -357,6 +363,9 @@ class Movies(KodiDb):
             membership = self.cursor.fetchone()
             if membership and membership[0] not in (None, 0, -1):
                 self.jellyfin_db.update_parent_id(membership[0], version["Id"])
+            if not extra:
+                for tag in edition_tags(jfitem, source, version):
+                    self.get_tag(tag, obj["MovieId"], "movie")
             self.current_file_ids.add(version["FileId"])
             self.item_ids.append(version["Id"])
 
