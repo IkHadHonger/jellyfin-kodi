@@ -30,7 +30,23 @@ class VersionNamesTest(unittest.TestCase):
         first = distinct_label("4K", "a", used)
         second = distinct_label("4K", "b", used)
         self.assertNotEqual(first, second)
-        self.assertTrue(second.startswith("4K ["))
+        self.assertEqual(second, "4K (2)")
 
     def test_missing_metadata(self):
         self.assertEqual(version_label({}, {}, {}), "Standard Edition")
+
+    def test_bluray_type_and_resolved_path(self):
+        self.assertEqual(version_label({"VideoType": "BluRay"}, {}, {}), "BDMV")
+        self.assertEqual(version_label({}, {}, {"Path": "nfs://nas/film/BDMV/", "SourceFilename": "index.bdmv"}), "BDMV")
+        self.assertEqual(version_label({"Path": "/films/Troy.mkv"}, {}, {}), "MKV")
+
+    def test_bonus_requires_evidence(self):
+        obj = {"Video": [{"width": 1920, "VideoRangeType": "SDR"}]}
+        self.assertEqual(version_label({"VideoType": "BluRay", "Path": "/films/Troy/Disc2"}, {}, obj), "1080p - SDR - BDMV")
+        self.assertEqual(version_label({"VideoType": "BluRay", "Path": "/films/Troy/Extras"}, {}, obj), "Bonus Disc - 1080p - SDR - BDMV")
+        self.assertEqual(version_label({"VideoType": "BluRay"}, {}, dict(obj, VersionEdition="Bonus Disc")), "Bonus Disc - 1080p - SDR - BDMV")
+
+    def test_readable_duplicate_details(self):
+        used = {"4K"}
+        self.assertEqual(distinct_label("4K", "a", used, {"Size": 25000000000}, {"Video": [{"codec": "hevc"}]}), "4K (HEVC, 25.0 GB)")
+        self.assertEqual(distinct_label("4K", "b", used, {"Size": 25000000000}, {"Video": [{"codec": "hevc"}]}), "4K (HEVC, 25.0 GB) (2)")

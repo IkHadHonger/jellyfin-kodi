@@ -1,14 +1,19 @@
 """Build readable Kodi version labels from per-file metadata."""
 import re
-import hashlib
+from urllib.parse import unquote
 
 
 def version_label(item, source, obj):
     source = source or {}
     path = (source.get("Path") or item.get("Path") or "").replace("\\", "/").rstrip("/")
     name = source.get("Name") or ""
-    text = " ".join((name, path.split("/")[-1], path.split("/")[-2] if "/" in path else ""))
+    resolved = str(obj.get("VersionSourcePath") or "").replace("\\", "/")
+    playback = str(obj.get("Path") or "").replace("\\", "/") + "/" + str(obj.get("SourceFilename") or "")
+    text = " ".join((name, *path.split("/")[-3:], *resolved.split("/")[-3:], str(item.get("Edition") or ""), str(obj.get("VersionEdition") or "")))
     parts = []
+    extra_type = str(item.get("ExtraType") or source.get("ExtraType") or "").lower()
+    if extra_type in ("bonusdisc", "bonusfeature", "specialfeature", "behindthescenes", "deletedscene", "interview", "featurette", "extra") or re.search(r"\b(?:bonus[ ._-]+(?:disc|features?)|extras|special[ ._-]+features)\b", text, re.I):
+        parts.append("Bonus Disc")
     for pattern, label in (
         (r"director.?s[ ._-]*cut", "Director's Cut"),
         (r"extended", "Extended"),
@@ -44,12 +49,14 @@ def version_label(item, source, obj):
     if item.get("Video3DFormat"):
         parts.append("3D")
     container = str(source.get("Container") or item.get("Container") or obj.get("Container") or "").lower()
-    if "bluray" in container or re.search(r"/bdmv(?:/|$)", path, re.I):
-        parts.append("BDMV")
-    elif "dvd" in container or re.search(r"/video_ts(?:/|$)", path, re.I):
-        parts.append("DVD")
-    elif path.lower().endswith(".iso"):
+    disc_type = str(source.get("VideoType") or item.get("VideoType") or "").lower()
+    physical_paths = " ".join(unquote(p) for p in (path, resolved, playback))
+    if path.lower().endswith(".iso"):
         parts.append("ISO")
+    elif disc_type == "bluray" or "bluray" in container or re.search(r"(?:/bdmv(?:/|$)|index\.bdmv\b|bluray://)", physical_paths, re.I):
+        parts.append("BDMV")
+    elif disc_type == "dvd" or "dvd" in container or re.search(r"/video_ts(?:/|$)|video_ts\.ifo\b", physical_paths, re.I):
+        parts.append("DVD")
     elif re.search(r"\bremux\b", text, re.I):
         parts.append("REMUX")
     elif path.lower().endswith(".mkv") or "mkv" in container or "matroska" in container:
@@ -58,7 +65,7 @@ def version_label(item, source, obj):
         parts.append("MP4")
     audio = obj.get("Audio") or []
     labels = {"truehd_atmos": "Atmos TrueHD", "eac3_ddp_atmos": "Atmos DD+", "atmos": "Atmos",
-              "dtsx": "DTS:X", "dts_x": "DTS:X", "dtshd_ma": "DTS-HD MA", "dtshd_hra": "DTS-HD HRA",
+              "dtsx": "DTS:X", "dts_x": "DTS:X", "dtshd_ma_x": "DTS:X", "dtshd_ma_x_imax": "DTS:X IMAX", "dtshd_ma": "DTS-HD MA", "dtshd_hra": "DTS-HD HRA",
               "truehd": "TrueHD", "eac3": "DD+", "ac3": "Dolby Digital", "dts": "DTS", "aac": "AAC"}
     for codec, label in labels.items():
         track = next((t for t in audio if t.get("codec") == codec), None)
@@ -69,12 +76,29 @@ def version_label(item, source, obj):
     return " - ".join(parts) or name or "Standard Edition"
 
 
-def distinct_label(label, source_id, used):
-    """Keep distinct labels even when the technical properties are identical."""
+def distinct_label(label, source_id, used, source=None, obj=None):
+    """Use readable technical details for collisions, then a number."""
     if label not in used:
         used.add(label)
         return label
-    suffix = hashlib.sha256(str(source_id).encode("utf-8")).hexdigest()[:8]
-    candidate = "{} [{}]".format(label, suffix)
+    source = source or {}
+    obj = obj or {}
+    video = next(iter(obj.get("Video") or []), {})
+    codec = str(video.get("codec") or video.get("Codec") or "").lower()
+    codec = {"hevc": "HEVC", "h265": "HEVC", "h264": "H.264", "av1": "AV1", "mpeg2video": "MPEG-2", "vc1": "VC-1"}.get(codec, "")
+    details = []
+    if codec:
+        details.append(codec)
+    for value, divisor, unit in ((source.get("Bitrate"), 1000000, "Mb/s"), (source.get("Size"), 1000000000, "GB")):
+        if isinstance(value, (int, float)) and value > 0:
+            details.append("{:.1f} {}".format(value / divisor, unit))
+    candidate = "{} ({})".format(label, ", ".join(details)) if details else label
+    if candidate not in used:
+        used.add(candidate)
+        return candidate
+    number = 2
+    while "{} ({})".format(candidate, number) in used:
+        number += 1
+    candidate = "{} ({})".format(candidate, number)
     used.add(candidate)
     return candidate

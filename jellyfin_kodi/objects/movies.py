@@ -23,7 +23,7 @@ from ..helper.exceptions import PathValidationException
 
 from .obj import Objects
 from .version_names import version_label, distinct_label
-from .ratings import collect_bluray_audio, collect_source_ratings, sync_source_ratings
+from .ratings import collect_bluray_audio, collect_source_ratings, sync_source_ratings, nfo_candidates, read_adjacent_nfos
 from .kodi import Movies as KodiDb, queries as QU
 
 ##################################################################################################
@@ -141,6 +141,7 @@ class Movies(KodiDb):
         if obj["Premiere"] is not None:
             obj["Premiere"] = str(obj["Premiere"]).split("T")[0]
 
+        obj["VersionSourcePath"] = obj["Path"]
         self.get_path_filename(obj)
         self.trailer(obj)
 
@@ -157,7 +158,7 @@ class Movies(KodiDb):
         obj["media_sources"] = item.get("MediaSources") or []
         primary_source = next((s for s in obj["media_sources"] if isinstance(s, dict) and s.get("Id") == obj["Id"]), {})
         self.used_version_labels = set()
-        obj["VersionLabel"] = distinct_label(version_label(item, primary_source, obj), obj["Id"], self.used_version_labels) if self.versions_enabled() and len(obj["media_sources"]) > 1 else None
+        obj["VersionLabel"] = self.make_version_label(item, primary_source, obj) if self.versions_enabled() and len(obj["media_sources"]) > 1 else None
 
         if update:
             self.movie_update(obj)
@@ -190,6 +191,19 @@ class Movies(KodiDb):
                 self.cleanup_versions(obj)
 
         return not update
+
+    def make_version_label(self, item, source, obj):
+        """Read optional identity-checked edition metadata, without changing playback."""
+        path = obj.get("VersionSourcePath") or ""
+        if self.direct_path:
+            bluray = item.get("VideoType") == "BluRay" or str(obj.get("SourceFilename") or "").lower() == "index.bdmv"
+            candidates = nfo_candidates(path, "movie", True, bluray=bluray)
+            for root in read_adjacent_nfos(item, "movie", candidates):
+                edition = root.findtext("edition") or root.findtext("version")
+                if edition:
+                    obj["VersionEdition"] = edition.strip()
+                    break
+        return distinct_label(version_label(item, source, obj), obj["Id"], self.used_version_labels, source, obj)
 
     def add_versions(self, API, obj, extra=False):
         """Add all additional media sources as Kodi versions."""
@@ -238,11 +252,12 @@ class Movies(KodiDb):
                 version["DatePlayed"] = Local(version["DatePlayed"]).split(".")[0].replace("T", " ")
 
             version["Path"] = version_api.get_file_path(version["Path"])
+            version["VersionSourcePath"] = version["Path"]
             self.get_path_filename(version)
             version["PathId"] = self.add_path(*values(version, QU.add_path_obj))
 
             # Find the correct version name for this source
-            label = distinct_label(version_label(jfitem, source, version), version["Id"], self.used_version_labels) if not extra else source.get("Name")
+            label = self.make_version_label(jfitem, source, version) if not extra else source.get("Name")
             version_type_id = self.get_or_create_videoversiontype(label, version["SourceFilename"], extra, explicit=not extra)
             version["VideoVersionTypeId"] = version_type_id
             version["VideoVersionItemType"] = self.itemtype + 1 if extra else self.itemtype
