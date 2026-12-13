@@ -42,7 +42,7 @@ class VersionNamesTest(unittest.TestCase):
 
     def test_bonus_requires_evidence(self):
         obj = {"Video": [{"width": 1920, "VideoRangeType": "SDR"}]}
-        self.assertEqual(version_label({"VideoType": "BluRay", "Path": "/films/Troy/Disc2"}, {}, obj), "1080p - SDR - BDMV")
+        self.assertEqual(version_label({"VideoType": "BluRay", "Path": "/films/Troy/Disc2"}, {}, obj), "Disc 2 - 1080p - SDR - BDMV")
         self.assertEqual(version_label({"VideoType": "BluRay", "Path": "/films/Troy/Extras"}, {}, obj), "Bonus Disc - 1080p - SDR - BDMV")
         self.assertEqual(version_label({"VideoType": "BluRay"}, {}, dict(obj, VersionEdition="Bonus Disc")), "Bonus Disc - 1080p - SDR - BDMV")
 
