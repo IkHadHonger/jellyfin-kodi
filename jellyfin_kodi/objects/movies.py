@@ -175,7 +175,7 @@ class Movies(KodiDb):
         obj["VersionSourcePath"] = obj["Path"]
         self.get_path_filename(obj)
         if (update and self.direct_path and self.versions_enabled()
-                and native_conflict(self.cursor, obj["MovieId"], obj["FileId"], obj["Path"] + obj["Filename"])):
+                and native_conflict(self.cursor, obj["MovieId"], obj["FileId"], obj["Path"] + obj["Filename"], obj["Video"])):
             LOG.warning("Preserving existing Kodi version path for movie %s", obj["MovieId"])
             return
         self.trailer(obj)
@@ -384,7 +384,7 @@ class Movies(KodiDb):
             self.get_path_filename(version)
             if (not extra and self.direct_path and native_conflict(
                     self.cursor, obj["MovieId"], previous[1] if previous and previous[0] == obj["MovieId"] else None,
-                    version["Path"] + version["Filename"])):
+                    version["Path"] + version["Filename"], version["Video"])):
                 complete = False
                 continue
             version["PathId"] = self.add_path(*values(version, QU.add_path_obj))

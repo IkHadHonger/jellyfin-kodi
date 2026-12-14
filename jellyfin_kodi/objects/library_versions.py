@@ -31,7 +31,8 @@ def prefer_disc(video, mid):
             continue
         disc = re.search(r'\b(?:disc|disk|cd)[ ._-]*(\d+)\b', text)
         rank = 0 if root and filename.lower() == 'index.bdmv' else 1 if root else 2
-        candidates.append(((not bool(root), int(disc[1]) if disc else 1), rank,
+        uhd = bool(re.search(r'\b(?:4k|2160p)\b', (label or '').lower()))
+        candidates.append(((not bool(root), int(disc[1]) if disc else 1, not uhd), rank,
                            fid != current, fid, root, source, path))
     if not candidates:
         return
@@ -51,8 +52,18 @@ def prefer_library_discs(video, jf, library):
         prefer_disc(video, mid)
 
 
-def native_conflict(video, mid, fid, path):
+def native_conflict(video, mid, fid, path, streams=None):
     """Do not replace an existing playlist or create its index.bdmv twin."""
+    if fid and streams is not None and disc_root(path):
+        widths = [int(s.get('width') or 0) for s in streams]
+        if max(widths, default=0) <= 1920:
+            previous = video.execute("""
+                SELECT p.strPath||f.strFilename FROM files f JOIN path p USING(idPath)
+                JOIN streamdetails s USING(idFile) WHERE f.idFile=? AND s.iStreamType=0
+                AND s.iVideoWidth>=3000 LIMIT 1""", (fid,)).fetchone()
+            if previous and disc_root(previous[0]) and (
+                    disc_root(previous[0]).rsplit('/', 1)[-1] == disc_root(path).rsplit('/', 1)[-1]):
+                return True
     for existing, current in video.execute("""
             SELECT a.idFile,p.strPath||f.strFilename FROM videoversion a
             JOIN files f ON f.idFile=a.idFile JOIN path p ON p.idPath=f.idPath

@@ -60,6 +60,26 @@ class LibraryVersions(unittest.TestCase):
         prefer_disc(self.v,1)
         self.assertEqual(self.v.execute("SELECT idFile FROM movie WHERE idMovie=1").fetchone(),(22,))
 
+    def test_uhd_disc_beats_hd_playlist_and_rejects_stream_downgrade(self):
+        self.v.executescript("""
+            ALTER TABLE movie ADD COLUMN c22;
+            ALTER TABLE movie ADD COLUMN c23;
+            UPDATE videoversion SET idMedia=1 WHERE idFile=22;
+            UPDATE path SET strPath='bluray://%2Fa%2F/BDMV/PLAYLIST/' WHERE idPath=1;
+            UPDATE path SET strPath='bluray://%2Fb%2F/BDMV/PLAYLIST/' WHERE idPath=2;
+            UPDATE files SET strFilename='00800.mpls';
+            UPDATE videoversiontype SET name='4K - Blu-ray - MPLS' WHERE id=2;
+            CREATE TABLE streamdetails(idFile,iStreamType,iVideoWidth);
+            INSERT INTO streamdetails VALUES(22,0,3840);
+        """)
+        prefer_disc(self.v,1)
+        self.assertEqual(self.v.execute("SELECT idFile FROM movie WHERE idMovie=1").fetchone(),(22,))
+        self.assertTrue(native_conflict(self.v,1,22,'/b/BDMV/index.bdmv',[{'width':1920}]))
+        self.v.execute("UPDATE path SET strPath='/b/BDMV/' WHERE idPath=2")
+        self.v.execute("UPDATE files SET strFilename='index.bdmv' WHERE idFile=22")
+        self.assertTrue(native_conflict(self.v,1,22,'/b/BDMV/index.bdmv',[{'width':1920}]))
+        self.assertFalse(native_conflict(self.v,1,22,'/b/BDMV/index.bdmv',[{'width':3840}]))
+
     def test_partial_group(self):
         self.v.execute("UPDATE videoversion SET idMedia=2 WHERE idFile=33")
         self.v.execute("DELETE FROM movie WHERE idMovie=3")
