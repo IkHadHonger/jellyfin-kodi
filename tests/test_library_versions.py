@@ -7,7 +7,7 @@ from pathlib import Path
 package = types.ModuleType("native_test_objects")
 package.__path__ = [str(Path(__file__).resolve().parents[1] / "jellyfin_kodi" / "objects")]
 sys.modules[package.__name__] = package
-from native_test_objects.library_versions import reconcile, native_conflict
+from native_test_objects.library_versions import reconcile, native_conflict, prefer_disc
 from native_test_objects.version_grouping import recover_primary_reference, repair_orphan_versions
 
 
@@ -37,6 +37,28 @@ class LibraryVersions(unittest.TestCase):
 
     def merge(self):
         return reconcile(self.v, self.j, 'Disc', lambda mid, reason: None)
+
+    def test_native_default_priority(self):
+        self.v.executescript("""
+            ALTER TABLE movie ADD COLUMN c22;
+            ALTER TABLE movie ADD COLUMN c23;
+            UPDATE videoversion SET idMedia=1;
+            UPDATE files SET strFilename='film.REMUX.mkv' WHERE idFile=22;
+            UPDATE path SET strPath='/c/BDMV/' WHERE idPath=3;
+            UPDATE files SET strFilename='index.bdmv' WHERE idFile=33;
+        """)
+        for label, expected in [('Bonus Disc',22), ('1080p - BDMV',33), ('BDMV',33)]:
+            self.v.execute("UPDATE videoversiontype SET name=? WHERE id=3",(label,))
+            prefer_disc(self.v,1)
+            self.assertEqual(self.v.execute("SELECT idFile FROM movie WHERE idMovie=1").fetchone(),(expected,))
+        self.v.executescript("""
+            UPDATE path SET strPath='bluray://%2Fb%2F/BDMV/PLAYLIST/' WHERE idPath=2;
+            UPDATE files SET strFilename='00807.mpls' WHERE idFile=22;
+            UPDATE videoversiontype SET name='Disc 1' WHERE id=2;
+            UPDATE videoversiontype SET name='Disc 2' WHERE id=3;
+        """)
+        prefer_disc(self.v,1)
+        self.assertEqual(self.v.execute("SELECT idFile FROM movie WHERE idMovie=1").fetchone(),(22,))
 
     def test_partial_group(self):
         self.v.execute("UPDATE videoversion SET idMedia=2 WHERE idFile=33")

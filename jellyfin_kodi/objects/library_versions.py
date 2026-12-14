@@ -4,6 +4,51 @@ from urllib.parse import unquote
 
 from .version_grouping import IdentityIndex, provider_ids, _preserve_movie_metadata, disc_root
 from .version_names import distinct_label, version_label
+import re
+
+
+def prefer_disc(video, mid):
+    """Choose a native default without moving Jellyfin references or file state."""
+    rows = video.execute("""
+        SELECT m.idFile,v.idFile,p.strPath,f.strFilename,t.name
+        FROM movie m JOIN videoversion v ON v.idMedia=m.idMovie
+        JOIN files f ON f.idFile=v.idFile JOIN path p ON p.idPath=f.idPath
+        JOIN videoversiontype t ON t.id=v.idType
+        WHERE m.idMovie=? AND v.media_type='movie' AND v.itemType=1
+        ORDER BY v.idFile""", (mid,)).fetchall()
+    if len(rows) < 2:
+        return
+    candidates = []
+    for current, fid, path, filename, label in rows:
+        if not path or not filename:
+            continue
+        source = path + filename
+        text = ((label or '') + ' ' + unquote(source)).lower()
+        if re.search(r'\b(?:bonus|extras?|supplements?)\b', text):
+            continue
+        root = disc_root(source)
+        if not root and not re.search(r'\bremux\b', text):
+            continue
+        disc = re.search(r'\b(?:disc|disk|cd)[ ._-]*(\d+)\b', text)
+        rank = 0 if root and filename.lower() == 'index.bdmv' else 1 if root else 2
+        candidates.append(((not bool(root), int(disc[1]) if disc else 1), rank,
+                           fid != current, fid, root, source, path))
+    if not candidates:
+        return
+    _, _, changed, fid, root, source, path = min(candidates)
+    if not changed:
+        return
+    base = root + '/' if root else source
+    parent = root.rsplit('/', 1)[0] + '/' if root else path
+    video.execute("""UPDATE movie SET idFile=?, c22=?,
+                     c23=(SELECT idPath FROM path WHERE strPath=?)
+                     WHERE idMovie=? AND idFile=?""", (fid, base, parent, mid, current))
+
+
+def prefer_library_discs(video, jf, library):
+    for mid, in jf.execute("""SELECT DISTINCT kodi_id FROM jellyfin
+                              WHERE media_type='movie' AND media_folder=?""", (library,)).fetchall():
+        prefer_disc(video, mid)
 
 
 def native_conflict(video, mid, fid, path):

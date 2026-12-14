@@ -22,7 +22,7 @@ from ..helper.utils import find_library
 from ..helper.exceptions import PathValidationException
 
 from .obj import Objects
-from .library_versions import native_conflict
+from .library_versions import native_conflict, prefer_disc
 from .version_names import version_label, distinct_label, edition_tags, grouped_tags
 from .version_grouping import eligible, source_for_item, IdentityIndex, valid_reference, recover_primary_reference, grouped_reference, merge_existing_versions
 from .ratings import collect_bluray_audio, collect_source_ratings, sync_source_ratings, nfo_candidates, read_adjacent_nfos
@@ -230,6 +230,8 @@ class Movies(KodiDb):
                 complete = self.add_versions(API, obj, True) and complete
             if complete:
                 self.cleanup_versions(obj)
+            if self.direct_path:
+                prefer_disc(self.cursor, obj["MovieId"])
 
         return not update
 
