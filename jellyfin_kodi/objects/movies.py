@@ -231,7 +231,7 @@ class Movies(KodiDb):
             if complete:
                 self.cleanup_versions(obj)
             if self.direct_path:
-                prefer_disc(self.cursor, obj["MovieId"])
+                prefer_disc(self.cursor, obj["MovieId"], self.jellyfin_db.cursor)
 
         return not update
 

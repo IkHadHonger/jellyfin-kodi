@@ -12,6 +12,34 @@ from native_test_objects.version_grouping import recover_primary_reference, repa
 
 
 class LibraryVersions(unittest.TestCase):
+    def test_3d_playlist_repair(self):
+        from native_test_objects.version_names import version_label, is_3d_disc
+        url = 'bluray://%2Ffilm%203D%2F/BDMV/PLAYLIST/00020.mpls'
+        self.assertIn('3D - BDMV', version_label({'Path': url}, {}, {}))
+        self.assertFalse(is_3d_disc('/3D/Film (2020) BD/BDMV/index.bdmv'))
+        self.assertFalse(is_3d_disc('/Film 3Days/BDMV/index.bdmv'))
+        self.v.executescript("""
+            ALTER TABLE movie ADD COLUMN c22;
+            ALTER TABLE movie ADD COLUMN c23;
+            ALTER TABLE videoversiontype ADD COLUMN itemType;
+            ALTER TABLE videoversiontype ADD COLUMN owner;
+            UPDATE videoversiontype SET itemType=1,name='1080p - SDR - BDMV';
+            UPDATE movie SET idFile=22 WHERE idMovie=1;
+            UPDATE videoversion SET idMedia=1 WHERE idFile=22;
+            UPDATE path SET strPath='/film BD/BDMV/' WHERE idPath=1;
+            UPDATE path SET strPath='bluray://%2Ffilm%203D%2F/BDMV/PLAYLIST/' WHERE idPath=2;
+            INSERT INTO path VALUES(4,'/film 3D/BDMV/');
+            UPDATE files SET strFilename='index.bdmv' WHERE idFile=11;
+            UPDATE files SET strFilename='00020.mpls' WHERE idFile=22;
+            INSERT INTO videoversiontype VALUES(4,'1080p - SDR - 3D - BDMV',1,1);
+        """)
+        self.j.execute("UPDATE jellyfin SET kodi_id=1,kodi_fileid=99,kodi_pathid=4 WHERE jellyfin_id='b'")
+        for _ in range(2):
+            prefer_disc(self.v, 1, self.j)
+            self.assertEqual(self.j.execute("SELECT kodi_fileid,kodi_pathid FROM jellyfin WHERE jellyfin_id='b'").fetchone(), (22,2))
+            self.assertEqual(self.v.execute("SELECT idFile FROM movie WHERE idMovie=1").fetchone(), (11,))
+            self.assertEqual(self.v.execute("SELECT idType FROM videoversion WHERE idFile=22").fetchone(), (4,))
+
     def setUp(self):
         self.v, self.j = [sqlite3.connect(":memory:").cursor() for _ in range(2)]
         self.v.executescript("""

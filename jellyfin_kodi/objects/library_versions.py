@@ -3,11 +3,40 @@ from collections import defaultdict
 from urllib.parse import unquote
 
 from .version_grouping import IdentityIndex, provider_ids, _preserve_movie_metadata, disc_root
-from .version_names import distinct_label, version_label
+from .version_names import distinct_label, version_label, is_3d_disc
+from .version_grouping import recover_primary_reference
 import re
 
 
-def prefer_disc(video, mid):
+def repair_3d(video, jf, mid, fid, root, label):
+    """Keep Kodi's playlist and only rebind a missing index on the same disc."""
+    refs = jf.execute("""SELECT jellyfin_id,kodi_fileid,kodi_pathid FROM jellyfin
+                         WHERE kodi_id=? AND media_type='movie' AND jellyfin_type='Movie'""",
+                      (mid,)).fetchall()
+    matches = []
+    for key, old, pid in refs:
+        if old == fid or not old or video.execute("SELECT 1 FROM files WHERE idFile=?", (old,)).fetchone():
+            continue
+        path = video.execute("SELECT strPath FROM path WHERE idPath=?", (pid,)).fetchone()
+        if path and path[0] == root + "/BDMV/":
+            matches.append((key, old, pid))
+    if len(matches) == 1:
+        key, old, pid = matches[0]
+        recover_primary_reference(video, jf, key, (mid, old, pid))
+    if not label or "3D" in label.upper().split(" - ") or "BDMV" not in label.split(" - "):
+        return
+    name = label.replace("BDMV", "3D - BDMV", 1)
+    if video.execute("""SELECT 1 FROM videoversion v JOIN videoversiontype t ON t.id=v.idType
+                         WHERE v.idMedia=? AND v.media_type='movie' AND t.name=?""", (mid, name)).fetchone():
+        return
+    row = video.execute("SELECT id FROM videoversiontype WHERE name=? AND itemType=1", (name,)).fetchone()
+    typ = row[0] if row else video.execute(
+        "INSERT INTO videoversiontype(name,owner,itemType) VALUES(?,1,1)", (name,)).lastrowid
+    video.execute("""UPDATE videoversion SET idType=? WHERE idMedia=? AND idFile=?
+                     AND media_type='movie' AND itemType=1""", (typ, mid, fid))
+
+
+def prefer_disc(video, mid, jf=None):
     """Choose a native default without moving Jellyfin references or file state."""
     rows = video.execute("""
         SELECT m.idFile,v.idFile,p.strPath,f.strFilename,t.name
@@ -32,7 +61,10 @@ def prefer_disc(video, mid):
         disc = re.search(r'\b(?:disc|disk|cd)[ ._-]*(\d+)\b', text)
         rank = 0 if root and filename.lower() == 'index.bdmv' else 1 if root else 2
         uhd = bool(re.search(r'\b(?:4k|2160p)\b', (label or '').lower()))
-        candidates.append(((not bool(root), int(disc[1]) if disc else 1, not uhd), rank,
+        stereo = bool(root and (is_3d_disc(root) or '3D' in (label or '').upper().split(' - ')))
+        if stereo and jf is not None:
+            repair_3d(video, jf, mid, fid, root, label)
+        candidates.append(((not bool(root), stereo, int(disc[1]) if disc else 1, not uhd), rank,
                            fid != current, fid, root, source, path))
     if not candidates:
         return
@@ -49,7 +81,7 @@ def prefer_disc(video, mid):
 def prefer_library_discs(video, jf, library):
     for mid, in jf.execute("""SELECT DISTINCT kodi_id FROM jellyfin
                               WHERE media_type='movie' AND media_folder=?""", (library,)).fetchall():
-        prefer_disc(video, mid)
+        prefer_disc(video, mid, jf)
 
 
 def native_conflict(video, mid, fid, path, streams=None):
@@ -198,9 +230,7 @@ def _merge(v, j, group, refs, members):
                 obj = {'Video': [dict(zip(('width','height','hdrtype','hdrdetail'), video))] if video else [],
                        'Audio': [dict(codec=c, channels=n) for c,n in audio]}
                 label = version_label({'Path': unquote(path)}, {}, obj)
-                if '/BDMV/' in path and unquote(path).split('/BDMV/')[0].upper().endswith(' 3D'):
-                    label = label.replace('BDMV', '3D - BDMV')
-                if path.lower().endswith('.mpls'):
+                if path.lower().endswith('.mpls') and not is_3d_disc(path):
                     label = label.replace('BDMV', 'Blu-ray - MPLS')
                 if 'Bonus Disc' in label:
                     raise ValueError('Bonus disc')

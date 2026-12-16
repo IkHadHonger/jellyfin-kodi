@@ -3,6 +3,15 @@ import re
 from urllib.parse import unquote
 
 
+def is_3d_disc(path):
+    """Only inspect the disc directory, including Kodi's escaped playlist paths."""
+    path = unquote(path or "").replace("\\", "/").rstrip("/")
+    root = re.split(r"/BDMV(?:/|$)", path, flags=re.I)[0].rstrip("/")
+    if path.startswith("bluray://") and root.endswith("/menu"):
+        root = root[:-5].rstrip("/")
+    return bool(re.search(r"(?:^|[ ._\[(\-])3D(?:$|[ ._\])\-])", root.split("/")[-1], re.I))
+
+
 def version_label(item, source, obj):
     source = source or {}
     path = (source.get("Path") or item.get("Path") or "").replace("\\", "/").rstrip("/")
@@ -49,7 +58,8 @@ def version_label(item, source, obj):
         parts.append("HLG")
     elif video.get("VideoRangeType") == "SDR":
         parts.append("SDR")
-    if item.get("Video3DFormat"):
+    if (source.get("Video3DFormat") or item.get("Video3DFormat")
+            or any(is_3d_disc(p) for p in (path, resolved, playback))):
         parts.append("3D")
     container = str(source.get("Container") or item.get("Container") or obj.get("Container") or "").lower()
     disc_type = str(source.get("VideoType") or item.get("VideoType") or "").lower()
