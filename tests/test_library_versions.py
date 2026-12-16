@@ -12,6 +12,21 @@ from native_test_objects.version_grouping import recover_primary_reference, repa
 
 
 class LibraryVersions(unittest.TestCase):
+    def test_tmm_unknown_channels_only_match_unique_language(self):
+        from native_test_objects import ratings
+        from unittest.mock import patch
+        from xml.etree import ElementTree
+        root = ElementTree.fromstring('<movie><fileinfo><streamdetails><audio><codec>dtshd_ma</codec>'
+                                      '<language>eng</language><channels>0</channels></audio>'
+                                      '</streamdetails></fileinfo></movie>')
+        eng = dict(Language='eng', Codec='dts', Channels=8)
+        with patch.object(ratings, 'read_adjacent_nfos', return_value=[root]):
+            def identify(tracks):
+                return ratings.collect_bluray_audio(dict(VideoType='BluRay'), '/film', True, tracks)
+            self.assertEqual(identify([eng]), {('dts','eng',8): 'dtshd_ma'})
+            self.assertEqual(identify([eng, eng]), {})
+            self.assertEqual(identify([dict(eng, Language='fra')]), {})
+
     def test_3d_playlist_repair(self):
         from native_test_objects.version_names import version_label, is_3d_disc
         url = 'bluray://%2Ffilm%203D%2F/BDMV/PLAYLIST/00020.mpls'

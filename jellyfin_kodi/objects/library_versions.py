@@ -5,6 +5,7 @@ from urllib.parse import unquote
 from .version_grouping import IdentityIndex, provider_ids, _preserve_movie_metadata, disc_root
 from .version_names import distinct_label, version_label, is_3d_disc
 from .version_grouping import recover_primary_reference
+from .ratings import collect_bluray_audio
 import re
 
 
@@ -23,9 +24,25 @@ def repair_3d(video, jf, mid, fid, root, label):
     if len(matches) == 1:
         key, old, pid = matches[0]
         recover_primary_reference(video, jf, key, (mid, old, pid))
-    if not label or "3D" in label.upper().split(" - ") or "BDMV" not in label.split(" - "):
+    if not label or "BDMV" not in label.split(" - "):
         return
-    name = label.replace("BDMV", "3D - BDMV", 1)
+    name = label if "3D" in label.upper().split(" - ") else label.replace("BDMV", "3D - BDMV", 1)
+    if re.search(r" - (?:Dolby Digital|DTS) [257]\.1$| - (?:Dolby Digital|DTS) 2\.0$", name):
+        tracks = [dict(Codec=c, Language=l, Channels=n) for c,l,n in video.execute(
+            """SELECT strAudioCodec,strAudioLanguage,iAudioChannels FROM streamdetails
+               WHERE idFile=? AND iStreamType=1 AND strAudioCodec='dts'""", (fid,)).fetchall()]
+        if tracks:
+            ids = dict(video.execute("SELECT type,value FROM uniqueid WHERE media_type='movie' AND media_id=?",
+                                     (mid,)).fetchall())
+            formats = collect_bluray_audio(dict(VideoType='BluRay', ProviderIds=ids), root, True, tracks)
+            for track in tracks:
+                channels = track['Channels']
+                key = ('dts', (track['Language'] or '').lower(), channels)
+                if formats.get(key) == 'dtshd_ma' and channels in (2,6,8):
+                    name = name.rsplit(' - ', 1)[0] + ' - DTS-HD MA ' + {2:'2.0',6:'5.1',8:'7.1'}[channels]
+                    break
+    if name == label:
+        return
     if video.execute("""SELECT 1 FROM videoversion v JOIN videoversiontype t ON t.id=v.idType
                          WHERE v.idMedia=? AND v.media_type='movie' AND t.name=?""", (mid, name)).fetchone():
         return

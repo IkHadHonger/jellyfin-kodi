@@ -151,7 +151,7 @@ def read_adjacent_nfos(item, media_type, candidates, vfs=None):
             yield root
 
 
-def collect_bluray_audio(item, path, direct_path):
+def collect_bluray_audio(item, path, direct_path, tracks=()):
     if item.get("VideoType") != "BluRay":
         return {}
     formats = {}
@@ -167,6 +167,14 @@ def collect_bluray_audio(item, path, direct_path):
                 continue
             language = audio.findtext("language", "").strip().lower()
             channels = audio.findtext("channels", "").strip()
+            # tinyMediaManager may know the DTS profile but report 0 channels.
+            # Only bind it to a unique same-language DTS track on this disc.
+            if family == "dts" and language and channels in ("", "0"):
+                matching = [t for t in tracks if (t.get("Codec") or "").lower() == "dts"
+                            and (t.get("Language") or "").lower() == language]
+                if len(matching) != 1 or not matching[0].get("Channels"):
+                    continue
+                channels = str(matching[0]["Channels"])
             if language and channels.isdigit():
                 formats.setdefault((family, language, int(channels)), set()).add(codec)
     return {key: next(iter(codecs)) for key, codecs in formats.items() if len(codecs) == 1}

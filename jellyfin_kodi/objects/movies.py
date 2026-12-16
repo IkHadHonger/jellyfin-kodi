@@ -160,7 +160,7 @@ class Movies(KodiDb):
         obj["Video"] = API.video_streams(obj["Video"] or [], obj["Container"])
         audio = obj["Audio"] or []
         disc_audio = (
-            collect_bluray_audio(item, obj["Path"], self.direct_path)
+            collect_bluray_audio(item, obj["Path"], self.direct_path, audio)
             if any(
                 (track.get("Codec") or "").lower() in ("atmos", "dts")
                 for track in audio
@@ -369,7 +369,7 @@ class Movies(KodiDb):
             version["Video"] = version_api.video_streams(version["Video"] or [], version["Container"])
             audio = version["Audio"] or []
             disc_audio = (
-                collect_bluray_audio(jfitem, version_api.get_file_path(version["Path"]), self.direct_path)
+                collect_bluray_audio(jfitem, version_api.get_file_path(version["Path"]), self.direct_path, audio)
                 if any((track.get("Codec") or "").lower() in ("atmos", "dts") for track in audio)
                 else None
             )
