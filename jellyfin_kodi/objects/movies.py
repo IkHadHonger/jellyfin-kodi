@@ -22,6 +22,8 @@ from ..helper.utils import find_library
 from ..helper.exceptions import PathValidationException
 
 from .obj import Objects
+from .version_grouping import own_source, disc_root
+from .ratings import disc_info
 from .library_versions import native_conflict, prefer_disc
 from .version_names import version_label, distinct_label, edition_tags, grouped_tags
 from .version_grouping import eligible, source_for_item, IdentityIndex, valid_reference, recover_primary_reference, grouped_reference, merge_existing_versions
@@ -89,6 +91,11 @@ class Movies(KodiDb):
         server_address = self.server.auth.get_server_info(self.server.auth.server_id)[
             "address"
         ]
+        if self.direct_path and self.versions_enabled():
+            item = own_source(item)
+            if item is None:
+                LOG.warning("Skipping ambiguous native sources")
+                return
         API = api.API(item, server_address)
         obj = self.objects.map(item, "Movie")
         update = True
@@ -167,6 +174,7 @@ class Movies(KodiDb):
             )
             else None
         )
+        disc_info(item, obj["Path"], self.direct_path, obj["Video"], audio)
         obj["Audio"] = API.audio_streams(audio, disc_audio)
         obj["Streams"] = API.media_streams(obj["Video"], obj["Audio"], obj["Subtitles"])
         if obj["Premiere"] is not None:
@@ -174,9 +182,18 @@ class Movies(KodiDb):
 
         obj["VersionSourcePath"] = obj["Path"]
         self.get_path_filename(obj)
+        if (update and self.direct_path and self.versions_enabled() and item.get("ParentId")
+                and self.check_movie_file_primary(obj["MovieId"], obj["FileId"])):
+            self.jellyfin_db.cursor.execute("""
+                UPDATE jellyfin SET jellyfin_parent_id=?
+                WHERE jellyfin_id=? AND kodi_id=? AND kodi_fileid=? AND media_type='movie'
+                AND EXISTS (SELECT 1 FROM jellyfin b WHERE b.jellyfin_id=jellyfin.jellyfin_parent_id
+                            AND b.jellyfin_parent_id=jellyfin.jellyfin_id AND b.kodi_id=jellyfin.kodi_id
+                            AND b.media_type='movie' AND b.jellyfin_id<>?)""",
+                (item["ParentId"], obj["Id"], obj["MovieId"], obj["FileId"], item["ParentId"]))
         if (update and self.direct_path and self.versions_enabled()
                 and native_conflict(self.cursor, obj["MovieId"], obj["FileId"], obj["Path"] + obj["Filename"], obj["Video"])):
-            LOG.warning("Preserving existing Kodi version path for movie %s", obj["MovieId"])
+            self.refresh_playlist(item, obj)
             return
         self.trailer(obj)
 
@@ -234,6 +251,37 @@ class Movies(KodiDb):
                 prefer_disc(self.cursor, obj["MovieId"], self.jellyfin_db.cursor)
 
         return not update
+
+    def refresh_playlist(self, item, obj):
+        root = disc_root(obj["Path"] + obj["Filename"])
+        if not root or not obj["Video"] or not obj["Audio"] or not obj["Runtime"]:
+            return
+        mid, fid = obj["MovieId"], obj["FileId"]
+        row = self.cursor.execute("""
+            SELECT p.strPath||f.strFilename,t.name,
+                   (SELECT MAX(iVideoWidth) FROM streamdetails WHERE idFile=f.idFile)
+            FROM videoversion v JOIN files f USING(idFile) JOIN path p USING(idPath)
+            JOIN videoversiontype t ON t.id=v.idType
+            WHERE v.idMedia=? AND v.idFile=? AND v.media_type='movie' AND v.itemType=1
+            """, (mid, fid)).fetchone()
+        if not row or not row[0].startswith("bluray://") or disc_root(row[0]) != root:
+            return
+        if not (row[1] or "").startswith("4K - ") or (row[2] or 0) < 3000:
+            return
+        video = obj["Video"][0]
+        if (video.get("width") or 0) < 3000 or video.get("hdrdetail") not in ("7MEL", "7FEL"):
+            return
+        if not any(t.get("codec") == "truehd_atmos" for t in obj["Audio"]):
+            return
+        self.used_version_labels = set()
+        label = self.make_version_label(item, item["MediaSources"][0], obj)
+        if label == row[1] or "BDMV" not in label.split(" - "):
+            return
+        typ = self.get_or_create_videoversiontype(label, obj["SourceFilename"], explicit=True)
+        self.cursor.execute("UPDATE videoversion SET idType=? WHERE idMedia=? AND idFile=? AND media_type='movie'",
+                            (typ, mid, fid))
+        self.add_streams(*values(obj, QU.add_streams_obj))
+        LOG.info("Restored native playlist streams for file %s", fid)
 
     def auto_group_item(self, item, reference):
         """Use a single library snapshot per worker; preserve existing live entries."""
@@ -309,7 +357,8 @@ class Movies(KodiDb):
             mapped = self.jellyfin_db.get_item_by_id(item["Id"])
             return item, bool(mapped and mapped[7] == primary["Id"] and valid_reference(self.cursor, mapped))
         merged = dict(item)
-        merged["MediaSources"] = [source_for_item(candidate) for candidate in group]
+        merged["MediaSources"] = [source_for_item(item)] + [
+            source_for_item(candidate) for candidate in group if candidate["Id"] != item["Id"]]
         return merged, False
 
     def make_version_label(self, item, source, obj):
@@ -351,6 +400,11 @@ class Movies(KodiDb):
             if not isinstance(jfitem, dict) or not jfitem.get("Id") or not jfitem.get("Path"):
                 complete = False
                 continue
+            if not extra and self.direct_path:
+                jfitem = own_source(jfitem) if jfitem["Id"] == source["Id"] else None
+                if jfitem is None:
+                    complete = False
+                    continue
             version_api = api.API(jfitem, API.server)
             version = self.objects.map(jfitem, "Movie")
             version["MovieId"] = obj["MovieId"]
@@ -373,6 +427,7 @@ class Movies(KodiDb):
                 if any((track.get("Codec") or "").lower() in ("atmos", "dts") for track in audio)
                 else None
             )
+            disc_info(jfitem, version_api.get_file_path(version["Path"]), self.direct_path, version["Video"], audio)
             version["Audio"] = version_api.audio_streams(audio, disc_audio)
             version["Streams"] = version_api.media_streams(version["Video"], version["Audio"], version["Subtitles"])
             version["Artwork"] = version_api.get_all_artwork(self.objects.map(jfitem, "Artwork"))

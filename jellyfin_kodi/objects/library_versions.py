@@ -5,11 +5,11 @@ from urllib.parse import unquote
 from .version_grouping import IdentityIndex, provider_ids, _preserve_movie_metadata, disc_root
 from .version_names import distinct_label, version_label, is_3d_disc
 from .version_grouping import recover_primary_reference
-from .ratings import collect_bluray_audio
+from .ratings import collect_bluray_audio, disc_info
 import re
 
 
-def repair_3d(video, jf, mid, fid, root, label):
+def repair_3d(video, jf, mid, fid, root, label, stereo=True):
     """Keep Kodi's playlist and only rebind a missing index on the same disc."""
     refs = jf.execute("""SELECT jellyfin_id,kodi_fileid,kodi_pathid FROM jellyfin
                          WHERE kodi_id=? AND media_type='movie' AND jellyfin_type='Movie'""",
@@ -24,7 +24,7 @@ def repair_3d(video, jf, mid, fid, root, label):
     if len(matches) == 1:
         key, old, pid = matches[0]
         recover_primary_reference(video, jf, key, (mid, old, pid))
-    if not label or "BDMV" not in label.split(" - "):
+    if not stereo or not label or "BDMV" not in label.split(" - "):
         return
     name = label if "3D" in label.upper().split(" - ") else label.replace("BDMV", "3D - BDMV", 1)
     if re.search(r" - (?:Dolby Digital|DTS) [257]\.1$| - (?:Dolby Digital|DTS) 2\.0$", name):
@@ -79,8 +79,8 @@ def prefer_disc(video, mid, jf=None):
         rank = 0 if root and filename.lower() == 'index.bdmv' else 1 if root else 2
         uhd = bool(re.search(r'\b(?:4k|2160p)\b', (label or '').lower()))
         stereo = bool(root and (is_3d_disc(root) or '3D' in (label or '').upper().split(' - ')))
-        if stereo and jf is not None:
-            repair_3d(video, jf, mid, fid, root, label)
+        if root and jf is not None and (stereo or source.startswith("bluray://")):
+            repair_3d(video, jf, mid, fid, root, label, stereo)
         candidates.append(((not bool(root), stereo, int(disc[1]) if disc else 1, not uhd), rank,
                            fid != current, fid, root, source, path))
     if not candidates:
@@ -99,6 +99,45 @@ def prefer_library_discs(video, jf, library):
     for mid, in jf.execute("""SELECT DISTINCT kodi_id FROM jellyfin
                               WHERE media_type='movie' AND media_folder=?""", (library,)).fetchall():
         prefer_disc(video, mid, jf)
+        for fid, path, label in video.execute("""
+                SELECT v.idFile,p.strPath||f.strFilename,t.name FROM videoversion v
+                JOIN files f USING(idFile) JOIN path p USING(idPath)
+                JOIN videoversiontype t ON t.id=v.idType
+                WHERE v.idMedia=? AND v.media_type='movie' AND v.itemType=1
+                AND EXISTS (SELECT 1 FROM streamdetails s WHERE s.idFile=f.idFile
+                            AND s.strAudioCodec IN ('dts','atmos'))""", (mid,)).fetchall():
+            root = disc_root(path or "")
+            if root:
+                refine_audio(video, mid, fid, root, label)
+
+
+def refine_audio(video, mid, fid, root, label):
+    ids = dict(video.execute("SELECT type,value FROM uniqueid WHERE media_type='movie' AND media_id=?",
+                             (mid,)).fetchall())
+    item = dict(VideoType="BluRay", ProviderIds=ids)
+    tracks = [dict(Codec=c, Language=l, Channels=n) for c,l,n in video.execute(
+        """SELECT strAudioCodec,strAudioLanguage,iAudioChannels FROM streamdetails
+           WHERE idFile=? AND iStreamType=1 AND strAudioCodec IN ('dts','atmos')""", (fid,)).fetchall()]
+    formats = collect_bluray_audio(item, root, True, tracks)
+    if any(t["Codec"] == "atmos" for t in tracks):
+        disc_info(item, root, True, [], tracks)
+    for t in tracks:
+        old, lang, channels = t["Codec"], t["Language"], t["Channels"]
+        codec = formats.get((old, (lang or "").lower(), channels))
+        if not codec and t.get("Profile") == "TrueHD Atmos":
+            codec = "truehd_atmos"
+        if not codec or codec == old:
+            continue
+        video.execute("""UPDATE streamdetails SET strAudioCodec=? WHERE idFile=? AND iStreamType=1
+                         AND strAudioCodec=? AND strAudioLanguage IS ? AND iAudioChannels=?""",
+                      (codec, fid, old, lang, channels))
+        if codec == "truehd_atmos" and channels == 8 and (label or "").endswith(" - BDMV - Atmos 7.1"):
+            name = label.replace(" - Atmos 7.1", " - Atmos TrueHD 7.1")
+            row = video.execute("SELECT id FROM videoversiontype WHERE name=? AND itemType=1", (name,)).fetchone()
+            typ = row[0] if row else video.execute(
+                "INSERT INTO videoversiontype(name,owner,itemType) VALUES(?,1,1)", (name,)).lastrowid
+            video.execute("UPDATE videoversion SET idType=? WHERE idFile=? AND idMedia=? AND media_type='movie'",
+                          (typ, fid, mid))
 
 
 def native_conflict(video, mid, fid, path, streams=None):

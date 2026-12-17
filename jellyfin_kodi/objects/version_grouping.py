@@ -69,6 +69,21 @@ def choose_group(items, current_id):
                  if any(item["Id"] == current_id for item in group)), [])
 
 
+def own_source(item):
+    """Movie mapping reads MediaSources[0]. Never use another edition's streams."""
+    sources = item.get("MediaSources") or []
+    if not sources:
+        return item
+    matches = [s for s in sources if isinstance(s, dict) and s.get("Id") == item.get("Id")]
+    if not matches:
+        matches = [s for s in sources if isinstance(s, dict) and item.get("Path")
+                   and s.get("Path") == item["Path"]]
+    if len(matches) != 1:
+        return None
+    first = matches[0]
+    return dict(item, MediaSources=[first] + [s for s in sources if s is not first])
+
+
 def source_for_item(item):
     """Preserve the Jellyfin ID used to fetch the actual edition."""
     sources = item.get("MediaSources") or []

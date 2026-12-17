@@ -151,6 +151,50 @@ def read_adjacent_nfos(item, media_type, candidates, vfs=None):
             yield root
 
 
+def disc_info(item, path, direct, video, audio, vfs=None):
+    """Only refine an existing profile 7 or a unique unqualified Atmos track."""
+    if not direct or item.get("VideoType") != "BluRay":
+        return
+    candidates = nfo_candidates(path, "movie", direct, bluray=True)
+    if not candidates:
+        return
+    folder = posixpath.dirname(candidates[-1][0])
+    limit = 4 * MAX_NFO_BYTES
+    try:
+        if vfs is None:
+            import xbmcvfs as vfs
+        filename = folder + "/BDMV-mediainfo.xml"
+        if not vfs.exists(filename):
+            return
+        handle = vfs.File(filename)
+        try:
+            if not 0 < handle.size() <= limit:
+                return
+            data = bytes(handle.readBytes(limit + 1)).decode("utf-8-sig")
+        finally:
+            handle.close()
+        if "<!DOCTYPE" in data or "<!ENTITY" in data:
+            return
+        root = ElementTree.fromstring(data)
+    except Exception:
+        return
+    fields = [(node.tag.split("}")[-1], node.text or "") for node in root.iter()]
+    if not any(key == "CompleteName" and "/" + posixpath.basename(folder) + "/BDMV/" in value
+               for key, value in fields):
+        return
+    layers = {layer for key, value in fields if key == "HDR_Format_String"
+              for layer in ("MEL", "FEL") if "(" + layer + ")" in value}
+    if len(layers) == 1:
+        for track in video:
+            if track.get("DvProfile") == 7:
+                track["hdrdetail"] = "7" + next(iter(layers))
+    formats = {value for key, value in fields if key == "Format_Commercial" and "Atmos" in value}
+    tracks = [t for t in audio if (t.get("Codec") or "").lower() == "atmos"]
+    if (formats == {"Dolby TrueHD with Dolby Atmos"} and len(tracks) == 1
+            and not tracks[0].get("Profile") and tracks[0].get("Channels") == 8):
+        tracks[0]["Profile"] = "TrueHD Atmos"
+
+
 def collect_bluray_audio(item, path, direct_path, tracks=()):
     if item.get("VideoType") != "BluRay":
         return {}
@@ -159,7 +203,10 @@ def collect_bluray_audio(item, path, direct_path, tracks=()):
     for root in read_adjacent_nfos(item, "movie", candidates):
         for audio in root.findall("./fileinfo/streamdetails/audio"):
             codec = audio.findtext("codec", "").strip().lower()
-            if codec in ("truehd_atmos", "eac3_ddp_atmos"):
+            if codec == "truehd" and audio.findtext("channels") == "8":
+                # The server already established Atmos. NFO supplies the carrier.
+                family, codec = "atmos", "truehd_atmos"
+            elif codec in ("truehd_atmos", "eac3_ddp_atmos"):
                 family = "atmos"
             elif codec in ("dts", "dtshd_ma", "dtshd_hra", "dtshd_ma_x", "dtshd_ma_x_imax"):
                 family = "dts"

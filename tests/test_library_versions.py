@@ -12,6 +12,33 @@ from native_test_objects.version_grouping import recover_primary_reference, repa
 
 
 class LibraryVersions(unittest.TestCase):
+    def test_disc_after_web_uses_own_streams(self):
+        from native_test_objects.version_grouping import own_source
+        web = dict(Id="a", Path="/a.mkv", MediaStreams=[dict(DvProfile=8)])
+        disc = dict(Id="z", Path="/disc", MediaStreams=[dict(DvProfile=7)])
+        item = dict(Id="z", Path="/disc", MediaSources=[web, disc])
+        self.assertEqual(own_source(item)["MediaSources"], [disc, web])
+        self.assertEqual(item["MediaSources"], [web, disc])
+        self.assertIsNone(own_source(dict(item, Id="other", Path="/unknown")))
+
+    def test_mediainfo_only_refines_matching_disc(self):
+        from native_test_objects.ratings import disc_info
+        from unittest.mock import Mock
+        vfs = Mock()
+        data = (b"<MediaInfo><CompleteName>/film/BDMV/PLAYLIST/00800.mpls</CompleteName>"
+                b"<HDR_Format_String>Dolby Vision, 7.6 (MEL)</HDR_Format_String>"
+                b"<Format_Commercial>Dolby TrueHD with Dolby Atmos</Format_Commercial></MediaInfo>")
+        vfs.File.return_value.size.return_value = len(data)
+        vfs.File.return_value.readBytes.return_value = data
+        video = [dict(DvProfile=7), dict(DvProfile=8)]
+        audio = [dict(Codec="atmos", Channels=8)]
+        disc_info(dict(VideoType="BluRay"), "/other", True, video, audio, vfs)
+        self.assertNotIn("Profile", audio[0])
+        disc_info(dict(VideoType="BluRay"), "/film", True, video, audio, vfs)
+        self.assertEqual(video[0]["hdrdetail"], "7MEL")
+        self.assertNotIn("hdrdetail", video[1])
+        self.assertEqual(audio[0]["Profile"], "TrueHD Atmos")
+
     def test_tmm_unknown_channels_only_match_unique_language(self):
         from native_test_objects import ratings
         from unittest.mock import patch
