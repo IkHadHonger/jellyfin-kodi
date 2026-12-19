@@ -180,6 +180,25 @@ def same_disc(video, old_file, old_path, path):
             and playlist.lower().endswith(".mpls") and playlist[:-5].isdigit())
 
 
+def ensure_uhd_tags(video, jf, add_tag):
+    """Only tag mapped movies with a native UHD disc as the default file."""
+    mapped = {r[0] for r in jf.execute(
+        "SELECT kodi_id FROM jellyfin WHERE media_type='movie' AND jellyfin_type='Movie'").fetchall()}
+    added = []
+    for mid, path in video.execute("""
+            SELECT m.idMovie,p.strPath||f.strFilename FROM movie m
+            JOIN files f ON f.idFile=m.idFile JOIN path p ON p.idPath=f.idPath
+            WHERE EXISTS (SELECT 1 FROM streamdetails s WHERE s.idFile=m.idFile
+                          AND s.iStreamType=0 AND s.iVideoWidth IN (3840,4096))
+              AND NOT EXISTS (SELECT 1 FROM tag_link l JOIN tag t USING(tag_id)
+                              WHERE l.media_id=m.idMovie AND l.media_type='movie'
+                                AND t.name='UHD-BD')""").fetchall():
+        if mid in mapped and disc_root(path or ""):
+            add_tag("UHD-BD", mid, "movie")
+            added.append(mid)
+    return added
+
+
 def reconcile(video, jf, library, report):
     refs = defaultdict(list)
     for row in jf.execute("""SELECT kodi_id,jellyfin_id,kodi_fileid,kodi_pathid,
@@ -210,7 +229,7 @@ def reconcile(video, jf, library, report):
             continue
         members = [r for item in group for r in refs[item['Id']]]
         folders = {r[4] for r in members}
-        if library not in folders or not all(folders):
+        if (library is not None and library not in folders) or not all(folders):
             continue
         if len(folders) == 1 and len(members) == len(group):
             continue

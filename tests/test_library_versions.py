@@ -150,6 +150,10 @@ class LibraryVersions(unittest.TestCase):
         self.assertTrue(native_conflict(self.v,1,22,'/b/BDMV/index.bdmv',[{'width':1920}]))
         self.assertFalse(native_conflict(self.v,1,22,'/b/BDMV/index.bdmv',[{'width':3840}]))
 
+    def test_startup_cross_library_once(self):
+        self.assertEqual(reconcile(self.v, self.j, None, self.fail), [(1, 2, 3)])
+        self.assertEqual(reconcile(self.v, self.j, None, self.fail), [])
+
     def test_partial_group(self):
         self.v.execute("UPDATE videoversion SET idMedia=2 WHERE idFile=33")
         self.v.execute("DELETE FROM movie WHERE idMovie=3")

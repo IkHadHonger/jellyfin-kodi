@@ -12,6 +12,7 @@ import xbmcgui
 
 from .objects import Movies, TVShows, MusicVideos, Music
 from .objects.kodi import Movies as KodiDb
+from .objects.library_versions import reconcile, prefer_disc, ensure_uhd_tags
 from .database import Database, jellyfin_db, get_sync, save_sync
 from .full_sync import FullSync
 from .views import Views
@@ -48,6 +49,7 @@ class Library(threading.Thread):
     def __init__(self, monitor):
 
         self.direct_path = settings("useDirectPaths") == "1"
+        self.native_pending = self.direct_path
         self.progress_display = int(settings("syncProgress") or 50)
         self.monitor = monitor
         self.player = monitor.monitor.player
@@ -167,6 +169,16 @@ class Library(threading.Thread):
             self.worker_remove()
             self.worker_notify()
 
+        if (self.native_pending and not self.download_threads and not any(self.writer_threads.values())
+                and self.updated_queue.empty() and self.removed_queue.empty()
+                and self.userdata_queue.empty() and not self.worker_queue_size()
+                and not self.player.isPlayingVideo() and not window("jellyfin_should_stop.bool")):
+            self.native_pending = False
+            try:
+                self.finish_native_updates()
+            except Exception:
+                LOG.exception("Native movie reconciliation failed")
+
         if self.pending_refresh:
             window("jellyfin_sync.bool", True)
 
@@ -251,6 +263,25 @@ class Library(threading.Thread):
                 if xbmc.getCondVisibility("Window.IsMedia"):
                     xbmc.executebuiltin("Container.Refresh")
 
+    def finish_native_updates(self):
+        """Run once after startup and each completed movie batch, including websocket updates."""
+        if settings("useVersions") != "true":
+            return
+        groups = []
+        with self.database_lock, Database("video") as video, Database("jellyfin") as jf:
+            kodi = KodiDb(video.cursor)
+            if not kodi.versions_enabled():
+                return
+            if settings("autoGroupVersions") == "true" and settings("mergeExistingVersions") == "true":
+                groups = reconcile(video.cursor, jf.cursor, None,
+                                   lambda mid, reason: LOG.warning("Version group %s: %s", mid, reason))
+                for group in groups:
+                    prefer_disc(video.cursor, group[0], jf.cursor)
+            tagged = ensure_uhd_tags(video.cursor, jf.cursor, kodi.get_tag)
+        LOG.info("Native incremental groups: %s; UHD tags restored: %s", groups, tagged)
+        if (groups or tagged) and not self.pending_refresh:
+            xbmc.executebuiltin("Container.Refresh")
+
     def stop_client(self):
         self.stop_thread = True
 
@@ -301,6 +332,8 @@ class Library(threading.Thread):
             queue = self.updated_output[queues]
 
             if queue.qsize() and not len(self.writer_threads["updated"]):
+                if queues == "Movie" and self.direct_path:
+                    self.native_pending = True
 
                 if queues in ("Audio", "MusicArtist", "AlbumArtist", "MusicAlbum"):
                     new_thread = UpdateWorker(
